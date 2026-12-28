@@ -579,6 +579,19 @@ def test_plan_stops_on_unknown_data_and_rejects_wrong_agent_modality():
         assert used == "heuristic" and cfg["model"]["family"] == "yolo" and "agent changed the data type" in spec
 
 
+def test_numbers_stored_as_text_and_metric_from_prompt():
+    from src.data_loader import coerce_numeric_text
+
+    df = pd.DataFrame({"TotalCharges": ["29.85", " ", "1889.5", "108.15"] * 30,
+                       "Contract": ["Month-to-month", "One year", "Two year", "Month-to-month"] * 30})
+    out = coerce_numeric_text(df.copy())
+    assert pd.api.types.is_float_dtype(out["TotalCharges"]) and out["TotalCharges"].isna().sum() == 30
+    assert not pd.api.types.is_numeric_dtype(out["Contract"])
+    assert planner.metric_from_prompt("Dự đoán Churn, tối ưu F1", "classification") == "f1_macro"
+    assert planner.metric_from_prompt("predict price, minimise RMSE", "regression") == "rmse"
+    assert planner.metric_from_prompt("dự đoán churn", "classification") is None
+
+
 def test_classify_url():
     from src.data_fetch import classify_url, default_target
 
