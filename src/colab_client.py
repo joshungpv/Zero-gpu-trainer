@@ -143,10 +143,15 @@ class ColabCliClient(ColabClient):
 
     def _run(self, args: list[str], capture: bool = True, check: bool = True,
              timeout: float | None = None) -> subprocess.CompletedProcess:
-        r = subprocess.run(self.prefix + args, text=True, capture_output=capture, timeout=timeout)
+        # Captured calls get stdin=/dev/null: if the login expired, colab fails fast instead of
+        # silently waiting for an authorization code the user cannot see.
+        r = subprocess.run(self.prefix + args, text=True, capture_output=capture, timeout=timeout,
+                           stdin=subprocess.DEVNULL if capture else None)
         if check and r.returncode != 0:
             msg = (r.stderr or r.stdout or "").strip() if capture else ""
-            raise ColabError(f"`colab {' '.join(args[:2])}` failed (exit {r.returncode}). {msg}")
+            if "authorization code" in msg.lower() or "EOFError" in msg:
+                msg = "Colab login missing or expired: run `zgpu auth`."
+            raise ColabError(f"`colab {' '.join(args[:2])}` failed (exit {r.returncode}). {msg[-800:]}")
         return r
 
     def exists(self) -> bool:
@@ -183,7 +188,8 @@ class ColabCliClient(ColabClient):
             script = fh.name
         try:
             args = self.prefix + ["exec", "-s", self.session, "-f", script, "--timeout", "0"]
-            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                 stdin=subprocess.DEVNULL)  # never wait on a hidden login prompt
             assert p.stdout is not None
             deadline = time.time() + timeout_s + 300 if timeout_s else None
             for line in p.stdout:

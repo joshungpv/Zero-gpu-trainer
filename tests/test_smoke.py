@@ -259,6 +259,59 @@ def test_auth_files_are_private():
             os.environ.pop("ZGPU_HOME")
 
 
+FAKE_COLAB = """#!/bin/sh
+# Fake `colab` CLI: like google-colab-cli, it prints a link and waits for a pasted code.
+TOKEN="$HOME/.config/colab-cli/token.json"
+if [ -f "$TOKEN" ]; then echo "No active sessions."; exit 0; fi
+echo "To authorize colab-cli, visit this URL in any browser: https://accounts.example/auth?x=1" >&2
+printf "Enter the authorization code: " >&2
+if read code && [ -n "$code" ]; then mkdir -p "$(dirname "$TOKEN")"; echo '{}' > "$TOKEN"; exit 0; fi
+echo "EOFError" >&2; exit 1
+"""
+
+
+def _fake_colab_env(tmp: Path) -> dict:
+    fake = tmp / "colab"
+    fake.write_text(FAKE_COLAB)
+    fake.chmod(0o755)
+    return {**os.environ, "HOME": str(tmp), "ZGPU_HOME": str(tmp / ".zgpu"), "ZGPU_COLAB_BIN": str(fake),
+            "ZGPU_IN_SMOKE": "1"}
+
+
+def test_auth_shows_the_colab_login_link_and_reads_the_code():
+    """Regression: the login link and code prompt must reach the terminal (it used to be captured)."""
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = _fake_colab_env(tmp)
+        r = subprocess.run([sys.executable, "-m", "src.cli", "auth", "--drive-backend", "colab"],
+                           cwd=REPO, env=env, input="CODE123\n", text=True, capture_output=True, timeout=60)
+        out = r.stdout + r.stderr
+        assert "https://accounts.example/auth" in out and "Enter the authorization code" in out, out
+        assert r.returncode == 0 and "Colab CLI: logged in." in out, out
+        # second run: already logged in, no prompt
+        r = subprocess.run([sys.executable, "-m", "src.cli", "auth", "--drive-backend", "colab"],
+                           cwd=REPO, env=env, input="", text=True, capture_output=True, timeout=60)
+        assert "already logged in" in r.stdout and "Enter the authorization code" not in r.stdout + r.stderr
+
+
+def test_colab_calls_fail_fast_without_login():
+    """Captured colab calls must not hang waiting for a hidden authorization code."""
+    import time
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = _fake_colab_env(tmp)
+        code = ("from src.colab_client import ColabCliClient as C\n"
+                "c = C('s', binary=__import__('os').environ['ZGPU_COLAB_BIN'])\n"
+                "print('exists', c.exists())\n"
+                "print('rc', c.run_shell('true'))\n")
+        start = time.time()
+        r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env, text=True,
+                           capture_output=True, timeout=60)
+        assert time.time() - start < 30
+        assert "exists False" in r.stdout and "rc 1" in r.stdout, r.stdout + r.stderr
+
+
 def test_colab_client_helpers():
     assert colab_client.parse_drive_ref("https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUv") == \
         ("id", "1AbCdEfGhIjKlMnOpQrStUv")

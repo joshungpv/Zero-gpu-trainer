@@ -89,7 +89,7 @@ Một runtime Colab **CPU** ngắn có mount Drive tải thẳng từ link (đư
 
 ## Xác thực (`zgpu auth`)
 
-- **Colab:** dùng [Google Colab CLI](https://github.com/googlecolab/google-colab-cli) chính thức (lệnh `colab`). Lần đầu nó mở trình duyệt để đăng nhập Google và tự giữ token trong keyring của hệ điều hành; zgpu chỉ kiểm tra token có tồn tại, không sao chép. Có thể dùng `zgpu auth --adc` nếu bạn dùng gcloud ADC.
+- **Colab:** dùng [Google Colab CLI](https://github.com/googlecolab/google-colab-cli) chính thức (lệnh `colab`). Nó **không tự mở trình duyệt**: `zgpu auth` in ra một link đăng nhập Google, bạn mở link bằng trình duyệt bất kỳ (máy khác cũng được), cho phép truy cập, rồi chép mã Google hiện ra và dán vào terminal. Token do Colab CLI giữ trong keyring của hệ điều hành; zgpu không sao chép. Có thể dùng `zgpu auth --adc` nếu bạn dùng gcloud ADC.
 - **Drive**, chọn một trong ba:
   - `colab` (mặc định): mount Drive trên một runtime **CPU** ngắn để đọc metadata, xong là tắt. Không cần cài thêm gì. Lần mount đầu trên VM mới có thể in một link xác nhận: mở link rồi nhấn Enter.
   - `local`: đọc từ thư mục Google Drive for desktop trên máy bạn (nhanh nhất).
