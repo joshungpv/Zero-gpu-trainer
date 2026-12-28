@@ -911,3 +911,182 @@ def test_ssh_job_is_stopped_on_failure_and_unreachable_host_is_reported():
         finally:
             for k in ("ZGPU_SSH_BIN", "ZGPU_SCP_BIN", "ZGPU_RSYNC_BIN", "ZGPU_FAKE_REMOTE_HOME"):
                 os.environ.pop(k, None)
+
+
+# ------------------------------------------------------------------ agent commands: up/push/exec/logs/status/down
+FAKE_COLAB_STATEFUL = r"""#!/usr/bin/env python3
+# Fake Google Colab CLI with sessions kept in $ZGPU_FAKE_COLAB_STATE; `exec` runs the file locally.
+import glob, json, os, shutil, signal, subprocess, sys
+state = os.environ["ZGPU_FAKE_COLAB_STATE"]
+os.makedirs(state, exist_ok=True)
+args = sys.argv[1:]
+if args[:1] == ["--auth"]:
+    args = args[2:]
+cmd = args[0]
+open(os.path.join(state, "calls.log"), "a").write(" ".join(args[:3]) + "\n")
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+s = opt("-s")
+f = os.path.join(state, f"{s}.json") if s else None
+exists = bool(f) and os.path.exists(f)
+if cmd == "new":
+    json.dump({"gpu": opt("--gpu")}, open(f, "w")); print(f"Created session {s}"); sys.exit(0)
+if cmd == "status":
+    if not exists:
+        print(f"session {s} not found", file=sys.stderr); sys.exit(1)
+    print(f"Session {s}: running ({json.load(open(f)).get('gpu') or 'CPU'})"); sys.exit(0)
+if cmd == "sessions":
+    print("\n".join(os.path.basename(x)[:-5] for x in glob.glob(os.path.join(state, "*.json")))); sys.exit(0)
+if not exists:
+    print(f"session {s} not found", file=sys.stderr); sys.exit(1)
+if cmd == "exec":
+    sys.exit(subprocess.call([sys.executable, opt("-f")]))
+if cmd == "upload":
+    os.makedirs(os.path.dirname(args[-1]), exist_ok=True); shutil.copy(args[-2], args[-1]); sys.exit(0)
+if cmd == "drivemount":
+    os.makedirs(os.path.join(os.environ["ZGPU_DRIVE_MOUNT"], "MyDrive"), exist_ok=True); print("Mounted at /content/drive")
+    sys.exit(0)
+if cmd == "stop":  # the VM goes away: kill what zgpu started there
+    for pid in glob.glob(os.path.join(os.environ["ZGPU_REMOTE_TMP"], "zgpu_jobs", "*", "job.pid")) + \
+            glob.glob(os.path.join(os.environ["ZGPU_REMOTE_TMP"], "zgpu_jobs", "cap.pid")):
+        subprocess.run(["pkill", "-KILL", "-s", open(pid).read().strip()], capture_output=True)
+        subprocess.run(["kill", "-9", open(pid).read().strip()], capture_output=True)
+    os.remove(f); sys.exit(0)
+sys.exit(2)
+"""
+
+
+def _bridge_env(tmp: Path) -> dict:
+    fake = tmp / "colab"
+    fake.write_text(FAKE_COLAB_STATEFUL.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
+    fake.chmod(0o755)
+    (tmp / "vm").mkdir(exist_ok=True)
+    return {**os.environ, "ZGPU_COLAB_BIN": str(fake), "ZGPU_FAKE_COLAB_STATE": str(tmp / "colab_state"),
+            "ZGPU_DRIVE_MOUNT": str(tmp / "drive"), "ZGPU_REMOTE_TMP": str(tmp / "vm"),
+            "ZGPU_HOME": str(tmp / ".zgpu"), "ZGPU_STATE_DIR": str(tmp / "state"), "ZGPU_IN_SMOKE": "1",
+            "ZGPU_SKIP_PIP": "1", "ZGPU_WORKSPACE": str(tmp / "proj")}
+
+
+def _zgpu(env: dict, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "src.cli", *args], cwd=REPO, env=env, text=True,
+                          capture_output=True, timeout=timeout)
+
+
+def test_agent_commands_on_colab_one_runtime_one_drive_mount():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = _bridge_env(tmp)
+        proj = tmp / "proj"
+        (proj / "data").mkdir(parents=True)
+        (proj / "data" / "big.csv").write_text("x\n" * 10)
+        (proj / ".env").write_text("SECRET=1\n")
+        (proj / "train.py").write_text(
+            "import os, pathlib\nout = pathlib.Path(os.environ['ZGPU_RUN_DIR'])\n"
+            "print('training on', os.environ.get('ZGPU_JOB_ID'))\n(out / 'model.txt').write_text('weights')\n")
+        (proj / "pkg").mkdir()
+        (proj / "pkg" / "util.py").write_text("X = 1\n")
+        calls = tmp / "colab_state" / "calls.log"
+
+        r = _zgpu(env, "status", "--json")
+        assert r.returncode == 3 and json.loads(r.stdout)["runtime"]["state"] == "down", r.stdout + r.stderr
+        r = _zgpu(env, "exec", "echo hi")
+        assert r.returncode == 3 and "zgpu up" in r.stdout, r.stdout + r.stderr
+
+        r = _zgpu(env, "up", "--gpu", "T4", "--max-hours", "1")
+        assert r.returncode == 0 and "ready" in r.stdout and "keeps using Colab quota" in r.stdout, r.stdout + r.stderr
+        r = _zgpu(env, "up")
+        assert r.returncode == 0 and "already up" in r.stdout, r.stdout + r.stderr
+        assert calls.read_text().count("drivemount") == 1 and calls.read_text().count("new -s") == 1
+
+        r = _zgpu(env, "push")
+        assert r.returncode == 0 and "pushed" in r.stdout, r.stdout + r.stderr
+        code = tmp / "drive" / "MyDrive" / "zgpu" / "proj" / "code"
+        assert (code / "train.py").exists() and (code / "pkg" / "util.py").exists()
+        assert not (code / ".env").exists() and not (code / "data").exists()
+
+        r = _zgpu(env, "exec", "python train.py", "--name", "first")
+        assert r.returncode == 0 and "training on" in r.stdout, r.stdout + r.stderr
+        runs = list((tmp / "drive" / "MyDrive" / "zgpu" / "proj" / "runs").glob("*first"))
+        assert runs and (runs[0] / "model.txt").read_text() == "weights"
+        assert "training on" in (runs[0] / "job.log").read_text() and (runs[0] / "job.rc").read_text().strip() == "0"
+
+        assert _zgpu(env, "exec", "exit 5").returncode == 5
+
+        r = _zgpu(env, "exec", "--detach", "echo started; sleep 60; echo never")
+        assert r.returncode == 0 and "started" in r.stdout, r.stdout + r.stderr
+        st = json.loads(_zgpu(env, "status", "--json").stdout)
+        assert st["runtime"]["state"] == "up" and st["jobs"][-1]["state"] == "running", st
+        assert st["runtime"]["minutes_left"] > 50 and st["target"]["kind"] == "colab"
+        r = _zgpu(env, "logs")
+        assert "started" in r.stdout, r.stdout + r.stderr
+        assert _zgpu(env, "kill").returncode == 0
+        st = json.loads(_zgpu(env, "status", "--json").stdout)
+        assert st["jobs"][-1]["state"] == "failed", st
+
+        # the older flow reuses the same runtime: no new runtime, no second Drive mount
+        make_tabular(tmp / "drive" / "MyDrive" / "datasets" / "churn")
+        conf = proj / "config" / "experiment.yaml"
+        r = _zgpu(env, "run", "--dry-run", "--agent", "none", "--prompt", "churn",
+                  "--drive", "MyDrive/datasets/churn", timeout=300)
+        assert r.returncode == 0 and "from `zgpu up`" in r.stdout, r.stdout + r.stderr
+        assert conf.exists()
+        assert calls.read_text().count("drivemount") == 1 and calls.read_text().count("new -s") == 1
+
+        r = _zgpu(env, "down")
+        assert r.returncode == 0 and "stopped" in r.stdout, r.stdout + r.stderr
+        assert _zgpu(env, "status", "--json").returncode == 3
+
+
+def test_runtime_auto_stops_at_the_cap():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = _bridge_env(tmp)
+        (tmp / "proj").mkdir()
+        r = _zgpu(env, "up", "--gpu", "cpu", "--max-hours", "0.001")  # 3.6 s
+        assert r.returncode == 0, r.stdout + r.stderr
+        import time as _t
+
+        _t.sleep(8)
+        st = json.loads(_zgpu(env, "status", "--json", "--offline").stdout)
+        assert st["runtime"]["state"] == "down" and st["runtime"]["stop_reason"] == "max_hours", st
+        assert not list((tmp / "colab_state").glob("*.json")), "the runtime should be stopped"
+
+
+def test_agent_commands_on_an_ssh_target_from_ssh_config():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = {**_bridge_env(tmp), **{k: v for k, v in _fake_ssh_env(tmp).items() if k.startswith("ZGPU_FAKE")
+                                       or k in ("ZGPU_SSH_BIN", "ZGPU_SCP_BIN", "ZGPU_RSYNC_BIN")}}
+        (tmp / "ssh_config").write_text("Host gpu0\n  HostName 10.0.0.5\n  User me\n\nHost *\n  ServerAliveInterval 30\n")
+        env["ZGPU_SSH_CONFIG"] = str(tmp / "ssh_config")
+        proj = tmp / "proj"
+        (proj / "config").mkdir(parents=True)
+        from src.config import save_config
+
+        cfg = load_config()
+        cfg["project"]["name"] = "demo"
+        cfg["ssh"].update(python=sys.executable, venv=False)
+        save_config(cfg, proj / "config" / "experiment.yaml")
+        (proj / "train.py").write_text(
+            "import os, pathlib\n(pathlib.Path(os.environ['ZGPU_RUN_DIR']) / 'best.pt').write_text('w')\nprint('ok')\n")
+
+        r = _zgpu(env, "exec", "-t", "nowhere", "echo hi")
+        assert r.returncode != 0 and "Unknown target 'nowhere'" in r.stdout and "gpu0" in r.stdout, r.stdout
+
+        r = _zgpu(env, "exec", "-t", "gpu0", "--push", "python train.py")  # prepares gpu0 by itself
+        assert r.returncode == 0 and "pushed" in r.stdout and "ok" in r.stdout, r.stdout + r.stderr
+        assert "gpu0" in (tmp / "ssh.log").read_text()
+        remote_runs = tmp / "remote_home" / "zgpu" / "projects" / "demo" / "runs"
+        assert any(remote_runs.glob("*/best.pt"))
+
+        st = json.loads(_zgpu(env, "status", "--json", "-t", "gpu0").stdout)
+        assert st["target"] == {"name": "gpu0", "kind": "ssh", "stops_machine": False}, st
+        assert st["jobs"][-1]["state"] == "done"
+
+        r = _zgpu(env, "sync", "-t", "gpu0")
+        assert r.returncode == 0 and any((proj / "runs" / "demo").glob("*/best.pt")), r.stdout + r.stderr
+
+        r = _zgpu(env, "down", "-t", "gpu0")
+        assert r.returncode == 0 and "keeps billing" in r.stdout, r.stdout + r.stderr
+        # the default target is still colab, untouched
+        assert _zgpu(env, "status", "--json", "--offline").returncode == 3

@@ -81,6 +81,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "drive": {"backend": "auto"},
     "compute": {"backend": "colab"},
+    "bridge": {"target": "colab", "max_hours": 3},
+    "targets": {},
     "ssh": {
         "host": None, "user": None, "port": 22, "key_path": None, "workdir": "~/zgpu",
         "python": "python3", "venv": True, "max_runtime_hours": 2, "sync_back": "auto",
@@ -193,6 +195,15 @@ def validate_config(cfg: dict) -> list[str]:
         errors.append("colab.code_sync must be upload or git")
     if colab.get("code_sync") == "git" and not colab.get("repo_url"):
         errors.append("colab.repo_url is required when colab.code_sync is git")
+
+    bridge = cfg.get("bridge") or {}
+    if not isinstance(bridge.get("target", "colab"), str) or not bridge.get("target", "colab"):
+        errors.append("bridge.target must be colab or a target name (e.g. gpu0)")
+    for name, spec in (cfg.get("targets") or {}).items():
+        if not isinstance(spec, dict) or not spec.get("host"):
+            errors.append(f"targets.{name} needs at least host: (or use a Host alias from ~/.ssh/config)")
+        elif any(spec.get(k) for k in ("password", "passphrase", "private_key")):
+            errors.append(f"targets.{name}: passwords/keys are not stored in config; use key_path")
 
     compute = (cfg.get("compute") or {}).get("backend", "colab")
     if compute not in {"colab", "ssh"}:

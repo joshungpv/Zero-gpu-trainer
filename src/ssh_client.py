@@ -50,7 +50,8 @@ class SshClient(ColabClient):
         super().__init__(session=str(s.get("host")), gpu=None)
         self.cfg = cfg
         self.host, self.user = s.get("host"), s.get("user")
-        self.port = int(s.get("port") or 22)
+        # None = let ~/.ssh/config (Host alias) or ssh's default decide
+        self.port = int(s["port"]) if s.get("port") else None
         self.key_path = os.path.expanduser(s["key_path"]) if s.get("key_path") else None
         self.workdir_raw = str(s.get("workdir") or "~/zgpu")
         self.python_raw = str(s.get("python") or "python3")
@@ -88,7 +89,14 @@ class SshClient(ColabClient):
         return opts
 
     def ssh_cmd(self) -> list[str]:
-        return [self.ssh_bin, "-p", str(self.port), *self._opts()]
+        return [self.ssh_bin, *self._port("-p"), *self._opts()]
+
+    def _port(self, flag: str) -> list[str]:
+        return [flag, str(self.port)] if self.port else []
+
+    @property
+    def address(self) -> str:
+        return f"{self.target}:{self.port}" if self.port else self.target
 
     def _remote(self, script: str) -> list[str]:
         return [*self.ssh_cmd(), self.target, "bash -c " + shlex.quote(script)]
@@ -125,9 +133,10 @@ class SshClient(ColabClient):
         m = re.search(r"ZGPU_HOME=(\S+)", r.stdout or "")
         if r.returncode != 0 or not m:
             msg = (r.stderr or r.stdout or "").strip().splitlines()
-            raise ColabError(f"Cannot SSH to {self.target}:{self.port}. {msg[-1] if msg else ''}\n"
-                             "Check ssh.host / ssh.user / ssh.port / ssh.key_path, that the machine is running, "
-                             f"and try `ssh -p {self.port} {self.target}` yourself (key auth only).")
+            port = f"-p {self.port} " if self.port else ""
+            raise ColabError(f"Cannot SSH to {self.address}. {msg[-1] if msg else ''}\n"
+                             "Check the host / user / port / key (ssh.* in config, or the Host entry in ~/.ssh/config), "
+                             f"that the machine is running, and try `ssh {port}{self.target}` yourself (key auth only).")
         self.home = m.group(1)
         self.tmp_dir = f"{self.workdir}/tmp"
         self.kaggle_path = f"{self.home}/.kaggle/kaggle.json"
@@ -199,7 +208,7 @@ class SshClient(ColabClient):
     def upload(self, local: Path, remote: str) -> None:
         remote = self.resolve(remote)
         self._capture(f"mkdir -p {shlex.quote(str(Path(remote).parent))}", timeout=60)
-        cmd = [self.scp_bin, "-q", "-P", str(self.port), *self._opts(), str(local), f"{self.target}:{remote}"]
+        cmd = [self.scp_bin, "-q", *self._port("-P"), *self._opts(), str(local), f"{self.target}:{remote}"]
         r = subprocess.run(cmd, text=True, capture_output=True, stdin=subprocess.DEVNULL)
         if r.returncode != 0:
             raise ColabError(f"scp to {self.target}:{remote} failed: {(r.stderr or '').strip()[-300:]}")
@@ -371,8 +380,11 @@ class SshClient(ColabClient):
         if throttle_s and time.time() - self._last_sync < throttle_s:
             return None
         self._last_sync = time.time()
-        remote = cfg["paths"]["drive_root"].rstrip("/")
-        dest = self.mirror_dir(cfg)
+        return self.pull(cfg["paths"]["drive_root"], self.mirror_dir(cfg))
+
+    def pull(self, remote: str, dest: Path) -> Path | None:
+        """Copy a remote folder into a local one (rsync, else tar + scp). Never deletes local files."""
+        remote = remote.rstrip("/")
         dest.mkdir(parents=True, exist_ok=True)
         if self.sync_back in {"auto", "rsync"} and self.rsync_bin:
             rsh = " ".join(shlex.quote(x) for x in self.ssh_cmd())
@@ -392,7 +404,7 @@ class SshClient(ColabClient):
             return None
         with tempfile.TemporaryDirectory() as tmp:
             local_tar = Path(tmp) / "state.tar.gz"
-            r = subprocess.run([self.scp_bin, "-q", "-P", str(self.port), *self._opts(),
+            r = subprocess.run([self.scp_bin, "-q", *self._port("-P"), *self._opts(),
                                 f"{self.target}:{tarball}", str(local_tar)], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL)
             if r.returncode != 0:

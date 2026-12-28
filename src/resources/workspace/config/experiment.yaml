@@ -71,6 +71,22 @@ colab:
   repo_ref: null
   # `zgpu run` ALWAYS stops the runtime in a `finally` block (also on errors).
 
+# Agent commands (zgpu up / push / exec / logs / status / down / sync): where they run by default.
+bridge:
+  target: colab                 # colab | a Host from ~/.ssh/config (e.g. gpu0) | a name under targets:
+  max_hours: 3                  # default cap for `zgpu up` on Colab (runtime auto-stops)
+
+# Optional named ssh targets (a Host alias in ~/.ssh/config works without anything here).
+targets: {}
+#  rented-a100:
+#    host: 203.0.113.10
+#    user: root
+#    port: 22022
+#    key_path: ~/.ssh/id_ed25519
+#    workdir: ~/zgpu
+#    max_runtime_hours: 4
+#    rclone_remote: gdrive:zgpu  # also copy code + runs to Drive (rclone set up on that machine)
+
 compute:
   backend: colab                # colab (free Colab runtime, Drive) | ssh (a rented GPU VM or your own server)
 

@@ -1,0 +1,309 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/zgpu-banner-dark.png">
+    <img alt="zero-gpu-trainer (zgpu)" src="assets/logo/zgpu-banner-light.png" width="640">
+  </picture>
+</p>
+
+<p align="center">
+  <b>Một bộ lệnh để agent lập trình huấn luyện model trên GPU mà máy bạn không có.</b><br>
+  Agent tự viết code; <code>zgpu</code> chạy code đó trên Google Colab hoặc trên máy SSH của bạn, code và model được lưu trên Google Drive.
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>Tiếng Việt</b>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB.svg">
+  <img alt="Colab CLI: Linux, macOS, WSL" src="https://img.shields.io/badge/Colab%20CLI-Linux%20%7C%20macOS%20%7C%20WSL-555.svg">
+</p>
+
+---
+
+## Vì sao có zgpu
+
+Claude Code, agy và các agent lập trình khác viết code huấn luyện rất tốt, nhưng trên laptop không có GPU thì chúng không có chỗ để chạy. Tự nối agent với Colab nghĩa là phải dùng notebook, xác nhận quyền Drive lại cho mỗi runtime, chép code qua lại và nhớ tắt runtime. `zgpu` gói những việc đó thành vài lệnh shell mà agent tự dùng được:
+
+- **Một runtime cho cả phiên.** `zgpu up` bật một runtime Colab và mount Drive một lần. Các lệnh sau dùng lại runtime đó, nên Google chỉ hỏi quyền Drive một lần, không phải ở mỗi bước.
+- **Code và model nằm trên Drive.** `zgpu push` chép dự án lên `MyDrive/zgpu/<dự án>/code`. Job chạy ở đó và ghi kết quả vào `MyDrive/zgpu/<dự án>/runs/<job>/`.
+- **Làm cho agent dùng.** Job chạy nền, `zgpu logs -f`, `zgpu status --json` với mã thoát rõ ràng, và `AGENTS.md` hướng dẫn agent dùng tất cả những lệnh này.
+- **Một bộ lệnh, nhiều nơi chạy.** `-t colab` (mặc định), `-t gpu0` cho một Host trong `~/.ssh/config` của bạn, hoặc một máy GPU thuê. Nền tảng mới được thêm bằng một adapter, còn lệnh giữ nguyên.
+- **Không quên tắt runtime.** Mỗi runtime có trần giờ chạy (`--max-hours`) và tự tắt khi tới trần.
+
+Ngoài ra còn có luồng chạy bằng prompt (`zgpu run --prompt ...`): đọc hồ sơ dữ liệu, lập kế hoạch, tinh chỉnh bằng Optuna và đánh giá bằng template cố định, khi bạn muốn có một model truyền thống đã tinh chỉnh mà không phải viết code. Xem [luồng chạy bằng prompt](#tuỳ-chọn-luồng-chạy-bằng-prompt).
+
+## Quick Start
+
+```bash
+# 1. Cài zgpu và Google Colab CLI (Linux, macOS, WSL). Trong bản clone: pip install -e .
+curl -fsSL https://raw.githubusercontent.com/joshungpv/Zero-gpu-trainer/main/install.sh | bash
+
+# 2. Đăng nhập một lần: mở link được in ra, cho phép truy cập, dán mã vào terminal
+zgpu auth
+
+# 3. Trong thư mục dự án: một runtime, chạy code của bạn, rồi tắt
+zgpu up --gpu T4 --max-hours 3
+zgpu exec --push "python train.py"
+zgpu down
+```
+
+Chỉ vậy thôi. Hoặc bạn chỉ cần bảo agent: *"Huấn luyện bằng zgpu trên T4, lưu model tốt nhất, rồi tắt runtime."*
+
+## Dùng zgpu với Claude Code
+
+1. Chạy `zgpu init` một lần trong dự án. Lệnh này thêm `AGENTS.md` (cùng `CLAUDE.md` và `GEMINI.md` để nhập nó), để agent biết các lệnh và quy tắc: kết quả ghi vào `$ZGPU_RUN_DIR`, lưu checkpoint mỗi epoch, chạy `zgpu down` khi xong.
+2. Để Claude Code không hỏi trước mỗi lệnh `zgpu`, cho phép nó trong `.claude/settings.json` của dự án:
+
+   ```json
+   {
+     "permissions": {
+       "allow": ["Bash(zgpu:*)"]
+     }
+   }
+   ```
+3. Giao kết quả bạn muốn, ví dụ: *"Fine-tune ResNet-50 trên ảnh ở MyDrive/zgpu/plants/data bằng zgpu, giữ checkpoint trên Drive, rồi báo độ chính xác trên tập validation."*
+
+Vòng làm việc của agent:
+
+```bash
+zgpu up --gpu T4 --max-hours 3                       # một lần mỗi phiên
+zgpu exec --push --detach "python train.py --epochs 20"
+zgpu status --json                                   # mã thoát 0 = runtime đang chạy, 3 = không có runtime
+zgpu logs -f                                         # theo dõi; mã thoát = mã của job
+zgpu kill                                            # dừng job, giữ runtime
+zgpu down                                            # tắt runtime
+```
+
+Trong job có sẵn các biến môi trường: `ZGPU_RUN_DIR` (ghi kết quả vào đây), `ZGPU_JOB_ID`, `ZGPU_CODE_DIR`, `ZGPU_PROJECT_DIR`, `ZGPU_DATA_DIR` (`<dự án>/data`).
+
+## Nơi chạy: Colab hoặc máy của bạn
+
+Mọi lệnh cho agent đều nhận `-t/--target`. Không ghi thì nơi chạy là `colab`, hoặc `bridge.target` trong `config/experiment.yaml`, hoặc biến `$ZGPU_TARGET`.
+
+```bash
+zgpu up -t gpu0
+zgpu exec -t gpu0 --push --detach "python train.py"
+zgpu logs -t gpu0 -f
+zgpu sync -t gpu0          # chép runs/ về ./runs/<dự án>/
+zgpu down -t gpu0          # chỉ dừng job, máy vẫn bật
+```
+
+`gpu0` được đọc từ mục `Host gpu0` trong `~/.ssh/config` của bạn (HostName, User, Port và IdentityFile đều lấy từ đó). Bạn cũng có thể ghi `user@host:cổng`, hoặc đặt tên máy trong mục `targets:` của config.
+
+| | `colab` | máy SSH (`gpu0`, máy thuê) |
+|---|---|---|
+| Code | `MyDrive/zgpu/<dự án>/code` | `~/zgpu/projects/<dự án>/code` trên máy đó |
+| Kết quả | `MyDrive/zgpu/<dự án>/runs/<job>/` | `~/zgpu/projects/<dự án>/runs/<job>/` trên máy đó; `zgpu sync` chép về máy bạn. Đặt `rclone_remote` để chép thêm lên Drive |
+| `zgpu up` | bật runtime, mount Drive một lần | kiểm tra kết nối và chuẩn bị venv (dùng lại torch có sẵn) |
+| `zgpu down` | tắt runtime và trả hạn mức | dừng các job của zgpu; máy vẫn bật. **Máy thuê vẫn tính tiền cho tới khi bạn tắt nó trên trang nhà cung cấp.** |
+| Trần giờ | `--max-hours` (mặc định 3, tối đa 24): runtime tự tắt | `--max-hours` (mặc định `ssh.max_runtime_hours`, tối đa 72): job bị dừng ngay trên máy |
+
+## Các lệnh
+
+| Lệnh | Việc |
+|---|---|
+| `zgpu up [-t] [--gpu T4\|L4\|A100\|cpu] [--max-hours N]` | Bật (hoặc dùng lại) runtime, mount Drive một lần |
+| `zgpu push [-t] [--delete]` | Chép dự án (file trong git và file chưa track, theo `.gitignore`; bỏ qua file trên 50 MB, `.env`, khoá và token) |
+| `zgpu exec [-t] "<lệnh>" [--detach] [--push] [--cwd thư_mục_con] [--name nhãn]` | Chạy trong thư mục code; chạy thường thì trả về mã thoát của job |
+| `zgpu logs [-t] [JOB] [-f] [-n 100]` | Xem hoặc theo dõi log của job (cũng lưu ở `runs/<job>/job.log`) |
+| `zgpu status [-t] [--json] [--offline]` | Runtime, số phút còn lại, các job, rồi tới lịch sử của luồng prompt |
+| `zgpu kill [-t] [JOB]` | Dừng một job |
+| `zgpu sync [-t]` | Máy SSH: chép `runs/` về `./runs/<dự án>/` |
+| `zgpu down [-t]` | Tắt runtime (Colab) hoặc dừng job (SSH) |
+| `zgpu auth` | Đăng nhập một lần (Colab CLI + quyền Drive). `--check`, `--logout`, `--kaggle-json` |
+| `zgpu data fetch --url ... --drive ...` | Tải dữ liệu thẳng vào Drive qua Colab: http(s), Google Drive, Hugging Face, Kaggle |
+| `zgpu init` / `zgpu check` | Tạo thư mục làm việc (config, `AGENTS.md`, `.gitignore`) / kiểm cú pháp, config, đăng nhập và smoke test |
+| `zgpu run`, `zgpu watch`, `zgpu profile`, `zgpu remote ...` | Luồng chạy bằng prompt (bên dưới) |
+| `zgpu colab status \| run "<lệnh>" \| stop` | Giống `zgpu status`, `zgpu exec`, `zgpu down` |
+
+## Tuỳ chọn: luồng chạy bằng prompt
+
+`zgpu run` đi từ một câu mô tả và một thư mục dữ liệu tới model đã tinh chỉnh mà bạn không phải viết code: đọc metadata và một mẫu nhỏ, lập kế hoạch bằng agy hoặc claude (hoặc heuristic), ghi `spec.md` và `config/experiment.yaml`, chạy `zgpu check` trên máy bạn, rồi tinh chỉnh bằng Optuna và đánh giá một lần trên tập test đã khoá. Nếu đang có runtime từ `zgpu up`, `zgpu run` dùng lại runtime đó và để nó tiếp tục chạy.
+
+```mermaid
+flowchart LR
+  A["prompt + thư mục dữ liệu<br/>(hoặc --url)"] --> B["đọc metadata<br/>+ mẫu nhỏ"]
+  B --> C["lập kế hoạch<br/>agy / claude / heuristic"]
+  C --> D["spec.md<br/>config/experiment.yaml"]
+  D --> E["zgpu check<br/>(CPU, máy bạn)"]
+  subgraph REMOTE["Google Colab hoặc máy SSH"]
+    F1["code + dữ liệu"] --> F2["Optuna tuning<br/>lưu state mỗi trial"]
+    F2 --> F3["đánh giá tập test<br/>(một lần)"]
+  end
+  E --> F1
+  F3 --> G["tắt runtime / dừng job (luôn luôn)<br/>bảng best_model"]
+```
+
+| Template | Dữ liệu | Model | Metric mặc định |
+|---|---|---|---|
+| `tabular` | CSV, TSV, Parquet, JSONL | LightGBM (hoặc random forest, logistic, ridge) | ROC AUC / F1 / RMSE |
+| `text` | bảng có cột văn bản + nhãn | TF-IDF + Logistic Regression | F1 macro |
+| `image` | thư mục ảnh theo lớp | ResNet-18 fine-tune (torch) | accuracy |
+| `detection` | VisDrone, COCO, Pascal VOC, YOLO | Ultralytics YOLO | mAP50-95 |
+
+Bố cục dữ liệu chi tiết: [docs/DATA_CONVENTIONS.md](docs/DATA_CONVENTIONS.md).
+
+### Ví dụ 1: dữ liệu bảng trên runtime CPU (vài phút, không cần lượt GPU)
+
+Dự đoán khách hàng rời bỏ trên bộ Telco Customer Churn (CSV công khai của IBM, khoảng 7.000 dòng):
+
+```bash
+mkdir churn && cd churn
+zgpu run --gpu cpu \
+  --url https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv \
+  --drive MyDrive/zgpu/churn \
+  --prompt "Dự đoán cột Churn (khách hàng rời bỏ), tối ưu F1, 30 trials"
+zgpu status
+```
+
+- `--url` tải file thẳng vào Drive qua một runtime Colab CPU ngắn, không qua máy bạn.
+- zgpu tự bỏ cột mã `customerID`, đọc `TotalCharges` thành số, chọn metric F1 theo prompt, dùng LightGBM.
+- Lần chạy thử với 8 trial cho F1 macro khoảng 0,72 và ROC AUC khoảng 0,84 trên tập test.
+
+### Ví dụ 2: YOLO phát hiện vật thể trên ảnh drone (VisDrone)
+
+```bash
+mkdir visdrone-yolo && cd visdrone-yolo && zgpu init
+
+# Tải VisDrone vào Drive (train ~1.5 GB, val ~82 MB, test-dev ~311 MB)
+zgpu data fetch --drive MyDrive/zgpu/visdrone \
+  --url https://github.com/ultralytics/assets/releases/download/v0.0.0/VisDrone2019-DET-train.zip \
+  --url https://github.com/ultralytics/assets/releases/download/v0.0.0/VisDrone2019-DET-val.zip \
+  --url https://github.com/ultralytics/assets/releases/download/v0.0.0/VisDrone2019-DET-test-dev.zip
+
+# Xem kế hoạch (không tốn GPU), rồi chạy thật bằng cùng lệnh không có --dry-run
+zgpu run --dry-run --drive MyDrive/zgpu/visdrone \
+  --prompt "Huấn luyện YOLO phát hiện vật thể trên ảnh drone VisDrone, tối ưu mAP50-95, dùng test-dev làm tập test"
+zgpu run --drive MyDrive/zgpu/visdrone \
+  --prompt "Huấn luyện YOLO phát hiện vật thể trên ảnh drone VisDrone, tối ưu mAP50-95, dùng test-dev làm tập test"
+
+zgpu watch     # ở terminal khác: bước đang chạy, runtime, log, trial tốt nhất
+```
+
+zgpu nhận ra định dạng VisDrone, ghi `data.format: visdrone`, chuyển sang định dạng YOLO trên Colab và dùng `test-dev` làm tập test. Mặc định: `yolo11n.pt`, 30 epoch mỗi trial, 3 trial, GPU T4, trần 6 giờ. Có thể ghi vào prompt các tuỳ chọn như "yolo11s", "50 epochs", "5 trials", "tối đa 4 giờ", "L4".
+
+Kết quả trên Drive, ở `MyDrive/zgpu/visdrone/`:
+
+| Đường dẫn | Nội dung |
+|---|---|
+| `best/model/best.pt`, `best/best_trial.json` | trọng số tốt nhất theo mAP50-95 trên val, và tham số của nó |
+| `runs/<run_id>/metrics.json` | mAP50-95, mAP50, precision, recall trên test-dev (đo một lần) |
+| `yolo_trials/`, `optuna/` | từng trial (weights mỗi epoch) và study, dùng để chạy tiếp |
+| `spec.md`, `config/`, `logs/` | bản sao trạng thái của lần chạy |
+
+### Ví dụ 3: luồng prompt trên máy GPU thuê
+
+```bash
+mkdir churn-ssh && cd churn-ssh && zgpu init
+ssh -p 22022 -i ~/.ssh/id_ed25519 root@203.0.113.10 nvidia-smi    # đăng nhập bằng khoá được chưa?
+zgpu run --host root@203.0.113.10:22022 --key ~/.ssh/id_ed25519 --max-hours 2 \
+  --url https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv \
+  --prompt "Dự đoán khách hàng rời mạng (Churn), tối ưu F1, 30 trials"
+```
+
+Study Optuna, model tốt nhất và metrics nằm ở `~/zgpu/state/<dự án>/` trên máy đó, và được chép về `runs/<dự án>/` trên máy bạn sau mỗi trial. Job chạy tách khỏi kết nối: rớt mạng thì zgpu tự nối lại, và `zgpu remote follow` để xem tiếp sau đó. Thuê máy mới thì chạy lại cùng lệnh: zgpu gửi study lên và tuning chạy tiếp. Muốn khỏi gõ lại, ghi `compute.backend: ssh` và mục `ssh:` vào `config/experiment.yaml`.
+
+## Cấu hình chính
+
+Tất cả nằm trong `config/experiment.yaml`, là file YAML phẳng để người hoặc agent đọc và sửa:
+
+- **Lệnh cho agent:** `bridge.target` (nơi chạy mặc định), `bridge.max_hours` (trần giờ mặc định trên Colab), `targets:` (máy SSH đặt tên).
+- **Colab:** `colab.gpu`, `colab.gpu_fallbacks` (ví dụ `[L4]`), `colab.alloc_retries`, `colab.session`.
+- **Ngân sách của luồng prompt:** `tuning.n_trials`, `tuning.timeout_minutes`, `tuning.target_score` (dừng sớm khi đạt), `colab.max_runtime_hours`.
+- **Nơi chạy của luồng prompt:** `compute.backend: colab` hoặc `ssh`, cùng mục `ssh:` (host, user, port, key_path, workdir, max_runtime_hours, sync_back, rclone_remote).
+- **Agent lập kế hoạch:** `agent.default: agy`, `agent.fallback: claude`, `agent.timeout_seconds`.
+- **LOCKED:** `split:` và `evaluation:`. Agent không được sửa, trừ khi bạn yêu cầu rõ.
+
+## zgpu bảo đảm những gì
+
+- **Thông tin đăng nhập** nằm trong `~/.zgpu/` (thư mục 0700, file 0600) hoặc keyring của hệ điều hành, không bao giờ trong repo, và không bao giờ bị in ra. `zgpu push` không gửi `.env`, khoá hay file token.
+- **Runtime không bị bỏ quên:** mỗi runtime từ `zgpu up` có trần giờ, được áp bằng một tiến trình canh giờ trên máy bạn, một lần kiểm tra ở mỗi lệnh zgpu, và một bộ hẹn giờ trên VM. Luồng prompt luôn tắt runtime của chính nó trong khối `finally`.
+- **SSH chỉ dùng khoá:** không nhận mật khẩu trong config, khoá phải nằm ngoài thư mục làm việc (thường là `~/.ssh`), và `runs/`, `*.pem`, `id_*` nằm trong `.gitignore`.
+- **Luồng prompt không rò rỉ dữ liệu:** split cố định theo seed, tập test chỉ dùng trong `zgpu eval`, dấu vân tay split lệch thì từ chối đánh giá. Agent lập kế hoạch chỉ trả về JSON; zgpu bỏ mọi thay đổi ở mục LOCKED và ở `compute`/`ssh`. Quy tắc chung cho mọi agent ở [AGENTS.md](AGENTS.md).
+
+## Lưu ý an toàn
+
+Những điều sau zgpu để bạn tự quyết:
+
+- **Runtime Colab đã mount thấy toàn bộ Google Drive của bạn,** nên code do agent viết có thể đọc hoặc xoá bất cứ file nào trong đó. Cách an toàn nhất là dùng một tài khoản Google riêng chỉ chứa dữ liệu huấn luyện.
+- **Trên máy SSH, agent có toàn quyền của user SSH đó.** Hãy dùng một user riêng không có quyền sudo.
+- **Code đánh giá do agent tự viết có thể rò rỉ dữ liệu** (ví dụ chấm trên dữ liệu đã dùng để huấn luyện). Với kết quả quan trọng, hãy chấm lại bằng `zgpu eval`, phần đánh giá đã khoá.
+
+## Câu hỏi thường gặp
+
+<details>
+<summary><b>Google cứ hỏi quyền Drive nhiều lần</b></summary>
+
+Mỗi runtime mới cần mount Drive riêng. Bật một runtime bằng `zgpu up` và giữ nó: `push`, `exec`, `zgpu run`, `zgpu profile` và `zgpu data fetch` đều dùng lại runtime đó, nên mỗi phiên bạn chỉ xác nhận một lần.
+</details>
+
+<details>
+<summary><b>Colab báo "Allocation refused (precondition failed)"</b></summary>
+
+Colab không cấp loại runtime đó cho bạn lúc này. Thường là hết lượt GPU miễn phí, hoặc còn runtime cũ chưa tắt.
+
+1. Xem `zgpu status` (hoặc `colab sessions`) và tắt runtime thừa bằng `zgpu down` hoặc `colab stop -s <tên>`.
+2. Chờ vài tiếng rồi chạy lại cùng lệnh.
+3. Với dữ liệu bảng hoặc văn bản, dùng runtime CPU: `--gpu cpu`.
+4. Có Colab Pro thì thử `--gpu L4`, hoặc đặt `colab.gpu_fallbacks: [L4]`.
+5. Hoặc chạy trên máy của bạn: `-t gpu0`.
+</details>
+
+<details>
+<summary><b><code>zgpu auth</code> không mở trình duyệt</b></summary>
+
+Đúng là như vậy: Google Colab CLI in ra một link thay vì mở trình duyệt. Bạn mở link bằng trình duyệt bất kỳ (máy khác cũng được), cho phép truy cập, rồi chép mã hiện ra và dán vào terminal. Lần mount Drive đầu tiên trên một runtime có thể in thêm một link xác nhận, sau đó nhấn Enter.
+</details>
+
+<details>
+<summary><b>Mất kết nối giữa chừng thì sao?</b></summary>
+
+Job chạy nền trên runtime hoặc máy, nên vẫn chạy tiếp. Chạy `zgpu logs -f` để theo dõi lại. Với luồng prompt, chạy lại đúng lệnh cũ: study Optuna và model tốt nhất đã được lưu, trial đang dở được chạy lại với cùng tham số, và YOLO tiếp tục từ `last.pt`.
+</details>
+
+<details>
+<summary><b>Dùng trên Windows được không?</b></summary>
+
+Google Colab CLI chỉ chạy trên Linux và macOS, nên hãy dùng WSL với `install.sh`. `install.ps1` chỉ cài `zgpu` (dùng được cho `init`, `check`, `status` và máy SSH).
+</details>
+
+<details>
+<summary><b>Muốn xem biểu đồ các trial của luồng prompt?</b></summary>
+
+Tải file study từ Drive (`MyDrive/zgpu/<dự án>/optuna/<dự án>.db`), rồi:
+
+```bash
+pip install optuna-dashboard
+optuna-dashboard sqlite:///path/to/<dự án>.db
+```
+</details>
+
+## Cài đặt khác
+
+```bash
+pip install "git+https://github.com/joshungpv/Zero-gpu-trainer"        # hoặc: uv tool install / pipx install
+pip install google-colab-cli                                            # Colab CLI, Python >= 3.12
+```
+
+- Chọn nhánh hoặc tag: `curl ... | ZGPU_REF=<tag> bash`. Bỏ Colab CLI: `curl ... | bash -s -- --no-colab`. Cập nhật: chạy lại lệnh cài.
+- Windows: `irm https://raw.githubusercontent.com/joshungpv/Zero-gpu-trainer/main/install.ps1 | iex`.
+- Gỡ: chạy `zgpu auth --logout` để xoá thông tin đăng nhập, rồi `uv tool uninstall zero-gpu-trainer` hoặc `pipx uninstall zero-gpu-trainer`.
+
+## Phát triển
+
+```bash
+git clone https://github.com/joshungpv/Zero-gpu-trainer && cd Zero-gpu-trainer
+pip install -e ".[dev]"
+pytest -q tests/test_smoke.py      # hoặc: zgpu check
+```
+
+Smoke test chạy trên CPU với dữ liệu giả. Test bao gồm các lệnh cho agent với Colab CLI giả và ssh giả, các lần `zgpu run` đầy đủ trên backend local và SSH, bộ chuyển định dạng phát hiện vật thể, cùng agent và Ultralytics giả lập.
+
+## Giấy phép
+
+- zero-gpu-trainer: [MIT](LICENSE).
+- Template `detection` dùng [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), giấy phép **AGPL-3.0**. Hãy kiểm tra điều khoản (hoặc giấy phép thương mại của Ultralytics) trước khi đưa vào sản phẩm hay dịch vụ.
+- Dữ liệu trong các ví dụ thuộc chủ sở hữu tương ứng (VisDrone, IBM Telco Customer Churn); kiểm tra giấy phép của từng bộ trước khi dùng.
+- Logo trong `assets/logo/` là thiết kế riêng của dự án, phát hành cùng giấy phép MIT.
