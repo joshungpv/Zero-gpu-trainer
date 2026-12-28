@@ -1,0 +1,185 @@
+"""Load, merge and validate config/experiment.yaml.
+
+The config is the single flat, on-disk source of truth for an experiment, so
+any agent or person can pick a run up mid-way.
+"""
+from __future__ import annotations
+
+import copy
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = REPO_ROOT / "config" / "experiment.yaml"
+# Flat run state (spec.md + logs/). ZGPU_STATE_DIR lets tests keep it out of the repo.
+STATE_DIR = Path(os.environ.get("ZGPU_STATE_DIR", REPO_ROOT))
+SPEC_PATH = STATE_DIR / "spec.md"
+LOGS_DIR = STATE_DIR / "logs"
+HISTORY_PATH = LOGS_DIR / "experiment_history.csv"
+RUN_STATE_PATH = LOGS_DIR / "run_state.json"
+
+TASK_TYPES = {"classification", "regression", "text_classification", "image_classification"}
+MODALITIES = {"tabular", "text", "image"}
+MODEL_FAMILIES = {
+    "lightgbm", "random_forest", "logistic_regression", "ridge", "tfidf_logreg", "resnet18",
+}
+GPUS = {None, "T4", "L4", "A100", "H100", "G4"}
+AGENTS = {"agy", "claude", "none"}
+
+# Sections an agent must never change unless the user explicitly asks.
+LOCKED_SECTIONS = ("split", "evaluation")
+
+DEFAULTS: dict[str, Any] = {
+    "project": {"name": "zgpu-project", "seed": 42},
+    "task": {
+        "type": "classification", "modality": "tabular", "target": None,
+        "text_column": None, "primary_metric": "f1_macro", "direction": "maximize",
+    },
+    "data": {"drive_path": None, "files": [], "drop_columns": []},
+    "split": {"test_size": 0.2, "val_size": 0.1, "stratify": True, "group_column": None},
+    "model": {"template": "tabular", "family": "lightgbm", "params": {}},
+    "training": {"early_stopping_rounds": 50, "max_epochs": 20, "patience": 3, "batch_size": 64},
+    "tuning": {"n_trials": 30, "timeout_minutes": 90, "target_score": None, "study_name": None,
+               "search_space": {}},
+    "evaluation": {"metrics": []},
+    "paths": {
+        "drive_root": "/content/drive/MyDrive/zgpu/zgpu-project",
+        "local_data": "/content/data",
+        "local_work": "/content/zgpu_work",
+        "remote_code": "/content/zero-gpu-trainer",
+    },
+    "colab": {
+        "backend": "colab_cli", "session": "zgpu", "gpu": "T4", "max_runtime_hours": 3,
+        "code_sync": "upload", "repo_url": None, "repo_ref": None,
+    },
+    "drive": {"backend": "auto"},
+    "agent": {"default": "agy", "fallback": "claude", "timeout_seconds": 300},
+}
+
+
+class ConfigError(ValueError):
+    """Raised when config/experiment.yaml is invalid."""
+
+
+def deep_merge(base: dict, override: dict) -> dict:
+    out = copy.deepcopy(base)
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def load_config(path: str | Path | None = None) -> dict:
+    path = Path(path) if path else CONFIG_PATH
+    if not path.exists():
+        raise ConfigError(f"Config not found: {path}")
+    with open(path, encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path} must contain a YAML mapping")
+    return deep_merge(DEFAULTS, raw)
+
+
+def save_config(cfg: dict, path: str | Path | None = None, header: str | None = None) -> Path:
+    path = Path(path) if path else CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
+    if header:
+        text = "".join(f"# {line}\n" for line in header.splitlines()) + text
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def validate_config(cfg: dict) -> list[str]:
+    """Return a list of human-readable problems (empty list = valid)."""
+    errors: list[str] = []
+    task, model, split = cfg.get("task", {}), cfg.get("model", {}), cfg.get("split", {})
+
+    if task.get("type") not in TASK_TYPES:
+        errors.append(f"task.type must be one of {sorted(TASK_TYPES)}")
+    if task.get("modality") not in MODALITIES:
+        errors.append(f"task.modality must be one of {sorted(MODALITIES)}")
+    if task.get("direction") not in {"maximize", "minimize"}:
+        errors.append("task.direction must be maximize or minimize")
+    if task.get("modality") in {"tabular", "text"} and not task.get("target"):
+        errors.append("task.target is required for tabular/text tasks")
+    if task.get("modality") == "text" and not task.get("text_column"):
+        errors.append("task.text_column is required for text tasks")
+
+    from .evaluate import METRICS, metric_direction  # local import: avoid cycle
+
+    metric = task.get("primary_metric")
+    if metric not in METRICS:
+        errors.append(f"task.primary_metric must be one of {sorted(METRICS)}")
+    elif metric_direction(metric) != task.get("direction"):
+        errors.append(f"task.direction should be {metric_direction(metric)} for {metric}")
+    regression = task.get("type") == "regression"
+    if metric in METRICS and METRICS[metric]["kind"] != ("regression" if regression else "classification"):
+        errors.append(f"metric {metric} does not fit task.type {task.get('type')}")
+
+    if model.get("family") not in MODEL_FAMILIES:
+        errors.append(f"model.family must be one of {sorted(MODEL_FAMILIES)}")
+    if model.get("family") in {"logistic_regression", "tfidf_logreg"} and regression:
+        errors.append(f"model.family {model.get('family')} cannot do regression")
+    if model.get("family") == "ridge" and not regression:
+        errors.append("model.family ridge is for regression only")
+
+    ts, vs = split.get("test_size"), split.get("val_size")
+    for name, value in (("split.test_size", ts), ("split.val_size", vs)):
+        if not isinstance(value, (int, float)) or not 0 < value < 1:
+            errors.append(f"{name} must be a number between 0 and 1")
+    if isinstance(ts, (int, float)) and isinstance(vs, (int, float)) and ts + vs >= 0.9:
+        errors.append("split.test_size + split.val_size must leave at least 10% for training")
+
+    tuning = cfg.get("tuning", {})
+    if not isinstance(tuning.get("n_trials"), int) or tuning["n_trials"] < 1:
+        errors.append("tuning.n_trials must be a positive integer")
+
+    colab = cfg.get("colab", {})
+    if colab.get("backend") not in {"colab_cli", "local"}:
+        errors.append("colab.backend must be colab_cli or local")
+    if colab.get("gpu") not in GPUS:
+        errors.append(f"colab.gpu must be one of {sorted(g for g in GPUS if g)} or null")
+    if colab.get("code_sync") not in {"upload", "git"}:
+        errors.append("colab.code_sync must be upload or git")
+    if colab.get("code_sync") == "git" and not colab.get("repo_url"):
+        errors.append("colab.repo_url is required when colab.code_sync is git")
+
+    if cfg.get("drive", {}).get("backend") not in {"auto", "colab", "local", "api"}:
+        errors.append("drive.backend must be auto, colab, local or api")
+    hours = colab.get("max_runtime_hours")
+    if hours is not None and (not isinstance(hours, (int, float)) or hours <= 0):
+        errors.append("colab.max_runtime_hours must be a positive number or null")
+    tmo = tuning.get("timeout_minutes")
+    if tmo is not None and (not isinstance(tmo, (int, float)) or tmo <= 0):
+        errors.append("tuning.timeout_minutes must be a positive number or null")
+    ts_ = tuning.get("target_score")
+    if ts_ is not None and not isinstance(ts_, (int, float)):
+        errors.append("tuning.target_score must be a number or null")
+
+    agent = cfg.get("agent", {})
+    for key in ("default", "fallback"):
+        if agent.get(key) not in AGENTS:
+            errors.append(f"agent.{key} must be one of {sorted(AGENTS)}")
+    if not isinstance(agent.get("timeout_seconds"), (int, float)) or agent["timeout_seconds"] <= 0:
+        errors.append("agent.timeout_seconds must be a positive number")
+
+    if not cfg.get("paths", {}).get("drive_root"):
+        errors.append("paths.drive_root is required (all run state lives there)")
+    return errors
+
+
+def ensure_valid(cfg: dict) -> dict:
+    errors = validate_config(cfg)
+    if errors:
+        raise ConfigError("Invalid config:\n- " + "\n- ".join(errors))
+    return cfg
+
+
+def study_name(cfg: dict) -> str:
+    return cfg["tuning"].get("study_name") or cfg["project"]["name"]
