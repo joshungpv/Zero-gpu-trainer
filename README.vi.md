@@ -117,6 +117,7 @@ zgpu down -t gpu0          # chỉ dừng job, máy vẫn bật
 | `zgpu init` / `zgpu check` | Tạo thư mục làm việc (config, `AGENTS.md`, `.gitignore`) / kiểm cú pháp, config, đăng nhập và smoke test |
 | `zgpu run`, `zgpu watch`, `zgpu profile`, `zgpu remote ...` | Luồng chạy bằng prompt (bên dưới) |
 | `zgpu colab status \| run "<lệnh>" \| stop` | Giống `zgpu status`, `zgpu exec`, `zgpu down` |
+| `zgpu update [--check] [--json] [--ref TAG] [--notify on\|off]` | Cập nhật zgpu theo đúng cách bạn đã cài (xem [Cập nhật zgpu](#cập-nhật-zgpu)) |
 
 ## Tuỳ chọn: luồng chạy bằng prompt
 
@@ -280,6 +281,19 @@ optuna-dashboard sqlite:///path/to/<dự án>.db
 ```
 </details>
 
+## Cập nhật zgpu
+
+```bash
+zgpu update --check     # có bản mới không? (mã thoát 0 = đang mới nhất, 3 = có bản mới)
+zgpu update             # cập nhật, rồi in bản cũ -> bản mới kèm commit
+```
+
+- **Cài bằng `install.sh`, `install.ps1`, `uv tool`, `pipx` hoặc `pip install git+...`:** cài lại đúng nhánh hoặc tag bạn đã cài (thường là `main`), bằng đúng công cụ đó và giữ các extras. `--ref <tag>` để chuyển sang nhánh hoặc tag khác.
+- **Bản clone git với `pip install -e .`:** chạy `git pull --ff-only`, chỉ cài lại khi `pyproject.toml` đổi. Nếu bạn đã sửa file đang được git theo dõi (ví dụ `config/experiment.yaml`), zgpu không kéo gì về: commit các thay đổi đó, hoặc chạy `git stash && zgpu update && git stash pop`.
+- Thông tin đăng nhập trong `~/.zgpu/`, config và kết quả chạy của bạn không bao giờ bị đụng tới. Runtime hay job đang chạy vẫn chạy tiếp.
+- Mỗi ngày một lần, zgpu kiểm tra GitHub ở chế độ nền; khi có bản mới, các lệnh khác in thêm một dòng nhắc. Dòng này chỉ hiện trong terminal (không hiện trong output của agent hay CI), không làm chậm lệnh và vẫn chạy được khi không có mạng. Tắt bằng `zgpu update --notify off` hoặc `ZGPU_NO_UPDATE_CHECK=1`.
+- Windows: Windows không cho thay `zgpu.exe` khi nó đang chạy, nên `zgpu update` in ra lệnh để bạn chạy sau khi zgpu thoát.
+
 ## Cài đặt khác
 
 ```bash
@@ -287,7 +301,7 @@ pip install "git+https://github.com/joshungpv/Zero-gpu-trainer"        # hoặc:
 pip install google-colab-cli                                            # Colab CLI, Python >= 3.12
 ```
 
-- Chọn nhánh hoặc tag: `curl ... | ZGPU_REF=<tag> bash`. Bỏ Colab CLI: `curl ... | bash -s -- --no-colab`. Cập nhật: chạy lại lệnh cài.
+- Chọn nhánh hoặc tag: `curl ... | ZGPU_REF=<tag> bash`. Bỏ Colab CLI: `curl ... | bash -s -- --no-colab`. Cập nhật: chạy `zgpu update` (hoặc chạy lại lệnh cài).
 - Windows: `irm https://raw.githubusercontent.com/joshungpv/Zero-gpu-trainer/main/install.ps1 | iex`.
 - Gỡ: chạy `zgpu auth --logout` để xoá thông tin đăng nhập, rồi `uv tool uninstall zero-gpu-trainer` hoặc `pipx uninstall zero-gpu-trainer`.
 

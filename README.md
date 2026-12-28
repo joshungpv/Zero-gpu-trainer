@@ -117,6 +117,7 @@ zgpu down -t gpu0          # stops jobs only; the machine stays on
 | `zgpu init` / `zgpu check` | Create a workspace (config, `AGENTS.md`, `.gitignore`) / run syntax, config, login and smoke checks |
 | `zgpu run`, `zgpu watch`, `zgpu profile`, `zgpu remote ...` | The prompt-driven pipeline (below) |
 | `zgpu colab status \| run "<cmd>" \| stop` | Same as `zgpu status`, `zgpu exec`, `zgpu down` |
+| `zgpu update [--check] [--json] [--ref TAG] [--notify on\|off]` | Update zgpu the way it was installed (see [Updating](#updating)) |
 
 ## Optional: the prompt-driven pipeline
 
@@ -280,6 +281,19 @@ optuna-dashboard sqlite:///path/to/<project>.db
 ```
 </details>
 
+## Updating
+
+```bash
+zgpu update --check     # is there a newer version? (exit 0 = up to date, 3 = newer available)
+zgpu update             # update, then shows old -> new version and commit
+```
+
+- **Installed with `install.sh`, `install.ps1`, `uv tool`, `pipx` or `pip install git+...`:** reinstalls the branch or tag you installed (usually `main`) with the same tool and the same extras. `--ref <tag>` switches to another branch or tag.
+- **A git clone with `pip install -e .`:** runs `git pull --ff-only` and reinstalls only when `pyproject.toml` changed. If you changed tracked files (for example `config/experiment.yaml`), nothing is pulled: commit them, or run `git stash && zgpu update && git stash pop`.
+- Your logins in `~/.zgpu/`, your config and your runs are never touched. A runtime or job that is running keeps running.
+- Once a day, in the background, zgpu checks GitHub and other commands print one line when a newer version exists. It only shows in a terminal (not in agent or CI output), never slows a command and works offline. Turn it off with `zgpu update --notify off` or `ZGPU_NO_UPDATE_CHECK=1`.
+- Windows: Windows can't replace a running `zgpu.exe`, so `zgpu update` prints the command to run after it exits.
+
 ## Other ways to install
 
 ```bash
@@ -287,7 +301,7 @@ pip install "git+https://github.com/joshungpv/Zero-gpu-trainer"        # or: uv 
 pip install google-colab-cli                                            # Colab CLI, Python >= 3.12
 ```
 
-- Pick a branch or tag: `curl ... | ZGPU_REF=<tag> bash`. Skip the Colab CLI: `curl ... | bash -s -- --no-colab`. To update, run the install command again.
+- Pick a branch or tag: `curl ... | ZGPU_REF=<tag> bash`. Skip the Colab CLI: `curl ... | bash -s -- --no-colab`. To update, run `zgpu update` (or the install command again).
 - Windows: `irm https://raw.githubusercontent.com/joshungpv/Zero-gpu-trainer/main/install.ps1 | iex`.
 - Uninstall: `zgpu auth --logout` to remove credentials, then `uv tool uninstall zero-gpu-trainer` or `pipx uninstall zero-gpu-trainer`.
 

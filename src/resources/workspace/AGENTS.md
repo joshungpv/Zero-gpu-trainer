@@ -93,3 +93,8 @@ Flat state of that pipeline (read it first when you join mid-way):
 `zgpu init` · `zgpu check` · `zgpu run --dry-run ...` · `zgpu watch` · `zgpu profile --drive ...` ·
 `zgpu data fetch --url ... --drive ...` · `zgpu remote status|run|stop|sync|follow` (for `zgpu run`
 with `compute.backend: ssh`) · `zgpu colab status|run|stop` (same as `zgpu status|exec|down`).
+
+## Updating zgpu
+`zgpu update --check` tells you whether a newer zgpu exists (exit 0 = up to date, 3 = newer
+available, 1 = could not check; `--json` for details). If it is newer, tell the user. Run
+`zgpu update` only when the user asks: it changes the installed tool, never `~/.zgpu/` or config.
