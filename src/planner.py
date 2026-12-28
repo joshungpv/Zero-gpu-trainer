@@ -11,7 +11,7 @@ import json
 import re
 from datetime import datetime, timezone
 
-from .config import REPO_ROOT, deep_merge, load_config, validate_config
+from .config import WORKSPACE, deep_merge, load_config, validate_config
 from .evaluate import metric_direction
 from .templates import MODALITY_TEMPLATE, apply_template, describe_templates
 
@@ -164,7 +164,7 @@ def make_plan(prompt: str, profile: dict, drive_path: str, agent_order: list[str
     notes.append(f"Templates có sẵn: {json.dumps(describe_templates(), ensure_ascii=False)}")
     planner, agent_spec = "heuristic", None
     plan, agent, log = plan_with_agents(prompt, profile, base, agent_order, timeout_s,
-                                        cwd=str(REPO_ROOT), echo=echo)
+                                        cwd=str(WORKSPACE), echo=echo)
     cfg = base
     if plan:
         overrides, dropped = sanitize_overrides(plan.get("config") or {})

@@ -111,7 +111,8 @@ def append_history(row: dict, paths: list[Path]) -> None:
             writer.writerow(row)
 
 
-def run_final_evaluation(cfg: dict, data_dir: str | None = None, run_id: str | None = None) -> dict:
+def run_final_evaluation(cfg: dict, data_dir: str | None = None, run_id: str | None = None,
+                         local_history: bool = True) -> dict:
     """Evaluate the best tuned model on the hold-out test split (LOCKED)."""
     from .config import HISTORY_PATH
     from .data_loader import load_splits
@@ -173,7 +174,7 @@ def run_final_evaluation(cfg: dict, data_dir: str | None = None, run_id: str | N
         "metrics_path": str(metrics_path),
     }
     targets = [drive_root / "logs" / "experiment_history.csv"]
-    if Path(HISTORY_PATH).parent.exists():
+    if local_history and Path(HISTORY_PATH).parent.exists():
         targets.append(Path(HISTORY_PATH))
     append_history(row, targets)
     return payload

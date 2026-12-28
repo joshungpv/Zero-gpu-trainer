@@ -250,6 +250,52 @@ def setup_drive_colab(echo=print) -> bool:
     return True
 
 
+# ------------------------------------------------------------------ Kaggle (optional)
+KEYRING_KAGGLE_USER = "kaggle_json"
+
+
+def setup_kaggle(kaggle_json: str, echo=print) -> bool:
+    """Store the Kaggle API token (kaggle.json) in the keyring or ~/.zgpu/kaggle.json (0600)."""
+    src = Path(kaggle_json).expanduser()
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+        if not {"username", "key"} <= set(data):
+            raise ValueError("needs 'username' and 'key'")
+    except (OSError, ValueError) as exc:
+        echo(f"Not a valid kaggle.json ({exc}). Download it from kaggle.com > Settings > API.")
+        return False
+    text = json.dumps({"username": data["username"], "key": data["key"]})
+    where = "file"
+    kr = _keyring()
+    if kr is not None:
+        try:
+            kr.set_password(KEYRING_SERVICE, KEYRING_KAGGLE_USER, text)
+            where = "keyring"
+        except Exception:
+            pass
+    if where == "file":
+        _write_private(zgpu_home() / "kaggle.json", text)
+    state = load_state()
+    state["kaggle"] = {"verified_at": _now(), "token_store": where}
+    save_state(state)
+    echo(f"Kaggle token saved ({'OS keyring' if where == 'keyring' else '~/.zgpu/kaggle.json, 0600'}). "
+         "You can delete the downloaded kaggle.json.")
+    return True
+
+
+def load_kaggle_token() -> str | None:
+    kr = _keyring()
+    if kr is not None:
+        try:
+            value = kr.get_password(KEYRING_SERVICE, KEYRING_KAGGLE_USER)
+            if value:
+                return value
+        except Exception:
+            pass
+    f = zgpu_home() / "kaggle.json"
+    return f.read_text(encoding="utf-8") if f.exists() else None
+
+
 def guess_drive_desktop_root() -> str | None:
     home = Path.home()
     candidates = list((home / "Library" / "CloudStorage").glob("GoogleDrive-*/My Drive")) + [
@@ -292,6 +338,7 @@ def check(verify_remote: bool = False) -> dict[str, Any]:
     else:
         d["ok"] = False
     report["drive"] = d
+    report["kaggle"] = {"token_present": load_kaggle_token() is not None}
     bad_files = [p.name for p in home.iterdir() if p.is_file() and file_mode(p) & 0o077]
     report["insecure_files"] = bad_files
     report["ok"] = bool(report["colab"]["cli_installed"] and report["colab"]["token_present"]
@@ -306,7 +353,12 @@ def logout(echo=print) -> None:
             kr.delete_password(KEYRING_SERVICE, KEYRING_DRIVE_USER)
         except Exception:
             pass
-    for name in ("drive_token.json", "auth.json", "client_secret.json"):
+    if kr is not None:
+        try:
+            kr.delete_password(KEYRING_SERVICE, "kaggle_json")
+        except Exception:
+            pass
+    for name in ("drive_token.json", "auth.json", "client_secret.json", "kaggle.json"):
         p = zgpu_home() / name
         if p.exists():
             p.unlink()

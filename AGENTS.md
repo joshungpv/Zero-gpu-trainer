@@ -18,7 +18,8 @@ classic ML model, trained on Google Colab. The local machine never trains.
    using the test split. The test split is touched once, in `zgpu eval`.
 3. **Plan, don't rewrite.** When `zgpu run` calls you, return only the JSON plan
    (`config` overrides + `spec_markdown`). Training code is fixed per template
-   (`templates/*.yaml` + `src/train.py`). Pick a template; do not write new model code.
+   (packaged `src/resources/templates/*.yaml`, optional workspace `templates/*.yaml`,
+   + `src/train.py`). Pick a template; do not write new model code.
 4. **Credentials never enter the repo.** Tokens live in `~/.zgpu/` (0600) or the OS
    keyring. Never print, log, copy or commit tokens, `credentials.json`,
    `token.json` or client secrets.
@@ -44,5 +45,8 @@ To continue a run: read these, fix the config if needed (never the LOCKED parts)
 then `zgpu run --prompt ... --drive ...` again; tuning resumes from the Drive study.
 
 ## Useful commands
-`zgpu check` · `zgpu run --dry-run ...` · `zgpu status` · `zgpu watch` ·
-`zgpu colab status|run|stop` · `zgpu profile --drive ...`
+`zgpu init` · `zgpu check` · `zgpu run --dry-run ...` · `zgpu status` · `zgpu watch` ·
+`zgpu colab status|run|stop` · `zgpu profile --drive ...` · `zgpu data fetch --url ... --drive ...`
+
+Downloading data: use `zgpu data fetch` (runs on Colab, straight into Drive). Never
+download datasets to this machine, and never print or copy the Kaggle token.

@@ -266,11 +266,84 @@ def test_colab_client_helpers():
     assert colab_client.drive_mount_path("datasets/x") == "/content/drive/MyDrive/datasets/x"
     assert colab_client.drive_mount_path("MyDrive/x") == "/content/drive/MyDrive/x"
     job = colab_client.build_job_script(load_config(), "r1")
-    assert "zgpu.cli tune" in job and "zgpu.cli eval" in job and "sync_drive.py to_local" in job
+    assert "zgpu.cli tune" in job and "zgpu.cli eval" in job and "zgpu.sync_drive to_local" in job
+    assert "PYTHONPATH=" in job and "ZGPU_WORKSPACE=" in job
     with tempfile.TemporaryDirectory() as d:
         bundle = colab_client.make_code_bundle(Path(d) / "b.tar.gz")
         names = tarfile.open(bundle).getnames()
-        assert "src/cli.py" in names and not any(n.startswith(".zgpu") or "token.json" in n for n in names)
+        assert "zgpu/cli.py" in names and "zgpu/resources/templates/tabular.yaml" in names
+        assert not any("__pycache__" in n or "token.json" in n for n in names)
+
+
+def test_classify_url():
+    from src.data_fetch import classify_url, default_target
+
+    assert classify_url("https://huggingface.co/datasets/imdb/reviews") == ("hf", "imdb/reviews")
+    assert classify_url("hf:org/name") == ("hf", "org/name")
+    assert classify_url("https://www.kaggle.com/datasets/blastchar/telco-customer-churn") == \
+        ("kaggle", "blastchar/telco-customer-churn")
+    assert classify_url("https://www.kaggle.com/competitions/titanic") == ("kaggle-comp", "titanic")
+    assert classify_url("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view?usp=sharing") == \
+        ("gdrive", "1AbCdEfGhIjKlMnOp")
+    assert classify_url("https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp") == \
+        ("gdrive", "folder:1AbCdEfGhIjKlMnOp")
+    assert classify_url("https://example.com/data/churn.zip")[0] == "http"
+    assert default_target("https://example.com/data/churn.zip") == "MyDrive/zgpu-datasets/churn"
+
+
+def test_data_fetch_then_run_dry_run_on_local_backend():
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        csv = make_tabular(tmp / "src")
+        archive = tmp / "churn.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.write(csv, "churn/train.csv")
+        cfg = tmp_cfg(tmp, drive={"backend": "local"})
+        conf = tmp / "experiment.yaml"
+        from src.config import save_config
+
+        save_config(cfg, conf)
+        env = {**os.environ, "ZGPU_STATE_DIR": str(tmp / "state"), "ZGPU_HOME": str(tmp / ".zgpu"),
+               "ZGPU_IN_SMOKE": "1", "ZGPU_REMOTE_TMP": str(tmp / "vm")}
+        (tmp / "vm").mkdir()
+        target = tmp / "drive" / "churn"
+        r = subprocess.run([sys.executable, "-m", "src.cli", "data", "fetch", "--url", archive.as_uri(),
+                            "--drive", str(target), "--config", str(conf)],
+                           cwd=REPO, env=env, text=True, capture_output=True, timeout=120)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert (target / "churn" / "train.csv").exists() and not (target / "churn.zip").exists()
+        assert "CPU runtime stopped" in r.stdout
+
+        r = subprocess.run([sys.executable, "-m", "src.cli", "run", "--prompt", "dự đoán churn",
+                            "--url", archive.as_uri(), "--drive", str(tmp / "drive" / "again"),
+                            "--agent", "none", "--dry-run", "--config", str(conf)],
+                           cwd=REPO, env=env, text=True, capture_output=True, timeout=300)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "Dry run done" in r.stdout
+        assert load_config(conf)["task"]["target"] == "churn"
+
+
+def test_packaged_workspace_matches_repo_rules():
+    """The packaged skeleton (used by `zgpu init`) must carry the same agent rules as the repo."""
+    res = REPO / "src" / "resources" / "workspace"
+    for rel in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "docs/DATA_CONVENTIONS.md"):
+        assert (res / rel).read_text() == (REPO / rel).read_text(), f"{rel} differs: copy it to {res / rel}"
+    assert validate_config(load_config(res / "config" / "experiment.yaml")) == []
+
+
+def test_init_creates_a_workspace():
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "ZGPU_IN_SMOKE": "1"}
+        env.pop("ZGPU_WORKSPACE", None)
+        env.pop("ZGPU_STATE_DIR", None)
+        r = subprocess.run([sys.executable, "-m", "src.cli", "init", d], cwd=REPO, env=env,
+                           text=True, capture_output=True, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        for rel in ("config/experiment.yaml", "AGENTS.md", "CLAUDE.md", ".gitignore", "logs"):
+            assert (Path(d) / rel).exists(), rel
+        assert ".zgpu/" in (Path(d) / ".gitignore").read_text()
 
 
 def test_end_to_end_run_on_local_backend():

@@ -154,9 +154,14 @@ def _fit_sklearn(splits: SplitData, cfg: dict, params: dict) -> SklearnModel:
         lgb_params = {"n_estimators": 5000, "random_state": seed, "verbose": -1,
                       "bagging_freq": 1 if "bagging_fraction" in params else 0, **params}
         est = lgb.LGBMRegressor(**lgb_params) if regression else lgb.LGBMClassifier(**lgb_params)
-        est.fit(model._prep(splits.train), y_tr,
-                eval_set=[(model._prep(splits.val), y_va)],
-                callbacks=[lgb.early_stopping(int(cfg["training"]["early_stopping_rounds"]), verbose=False)])
+        import warnings
+
+        with warnings.catch_warnings():  # newer LightGBM renames eval_set; keep >=4.0 compatible
+            warnings.simplefilter("ignore", category=FutureWarning)
+            warnings.filterwarnings("ignore", message=".*eval_set.*")
+            est.fit(model._prep(splits.train), y_tr,
+                    eval_set=[(model._prep(splits.val), y_va)],
+                    callbacks=[lgb.early_stopping(int(cfg["training"]["early_stopping_rounds"]), verbose=False)])
         model.estimator = est
         return model
 
