@@ -1335,11 +1335,71 @@ def watch(
     except KeyboardInterrupt:
         pass
 
+# ================================================================== update
+@app.command()
+def update(
+    check: bool = typer.Option(False, "--check", help="Only report whether a newer version exists "
+                               "(exit 0 = up to date, 3 = update available, 1 = could not check)."),
+    ref: Optional[str] = typer.Option(None, "--ref", help="Branch or tag to install (GitHub installs; "
+                                      "default: the one you installed, usually main)."),
+    as_json: bool = typer.Option(False, "--json", help="With --check: machine-readable output."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would run, change nothing."),
+    notify: Optional[str] = typer.Option(None, "--notify", help="on | off: the 'new version available' "
+                                         "notice on other commands (also: ZGPU_NO_UPDATE_CHECK=1)."),
+):
+    """Update zgpu to the newest version, the same way it was installed (clone or GitHub install).
+    Never touches ~/.zgpu (logins) or config/experiment.yaml."""
+    from . import updater as U
+
+    if notify is not None:
+        if notify.lower() not in {"on", "off"}:
+            raise typer.BadParameter("--notify must be on or off")
+        path = U.set_notices(notify.lower() == "on")
+        echo(f"Update notice {notify.lower()} (saved in {path}).")
+        if not check and not dry_run:
+            return
+    if check:
+        res = U.check(fetch=True, ref=ref)
+        if not res.get("error"):
+            U._write_json(U.cache_path(), res)  # the notice on other commands uses this result
+        if as_json:
+            typer.echo(U.as_json(res))
+        else:
+            cur = f"{res['installed_version']} ({U.short(res['installed_commit'])})"
+            echo(f"zgpu {cur}, {res['install']}")
+            if res["error"]:
+                echo(f"Could not check: {res['error']}")
+            elif res["update_available"]:
+                extra = f", {res['behind']} new commit(s)" if res.get("behind") else ""
+                what = f"version {res['latest_version']}" if res["latest_version"] else "commit"
+                echo(f"Newer {what} on {res['ref']} ({U.short(res['latest_commit'])}{extra}). Run: zgpu update")
+            else:
+                echo("Up to date.")
+        raise typer.Exit(3 if res["update_available"] else 1 if res["error"] else 0)
+    try:
+        res = U.update(echo, ref=ref, dry_run=dry_run)
+    except U.UpdateError as exc:
+        echo(f"Not updated: {exc}")
+        raise typer.Exit(1)
+    if res.get("dry_run") or res.get("manual"):
+        return
+    (ov, oc), (nv, nc) = res["old"], res["new"]
+    if res["changed"]:
+        echo(f"Updated zgpu {ov} ({U.short(oc)}) -> {nv} ({U.short(nc)}).")
+    else:
+        echo(f"Already up to date: zgpu {nv} ({U.short(nc)}).")
+    U.refresh_cache()
+
+
 @app.callback(invoke_without_command=True)
-def _main(version: bool = typer.Option(False, "--version", help="Show version.")):
+def _main(ctx: typer.Context, version: bool = typer.Option(False, "--version", help="Show version.")):
     if version:
         echo(f"zgpu {__version__}")
         raise typer.Exit()
+    if ctx.invoked_subcommand not in (None, "update"):
+        from .updater import maybe_notify
+
+        maybe_notify()
 
 
 def main() -> None:

@@ -5,7 +5,7 @@
 #
 # Options (after `bash -s --` when piping):  --ref <branch|tag>  --no-colab  --extras drive,keyring
 # Env: ZGPU_REF, ZGPU_REPO, ZGPU_PREFIX (venv location when neither uv nor pipx is installed)
-# Re-run the same command to update.
+# To update later: `zgpu update` (or re-run the same command).
 set -euo pipefail
 
 REPO_URL="${ZGPU_REPO:-https://github.com/joshungpv/Zero-gpu-trainer}"

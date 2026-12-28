@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zero-gpu-trainer"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Train and tune classic ML models on Google Colab from one prompt, with zero local GPU (CLI: zgpu)."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -40,6 +40,10 @@ packages = ["zgpu"]
 
 # Templates + workspace skeleton ship inside the package, so
 # `pip install git+https://github.com/joshungpv/Zero-gpu-trainer` works without a clone.
+[tool.setuptools.dynamic]
+# Single source: src/__init__.py (`zgpu update` compares it with the one on GitHub).
+version = { attr = "zgpu.__version__" }
+
 [tool.setuptools.package-data]
 zgpu = ["resources/*.yaml", "resources/templates/*.yaml", "resources/workspace/*",
         "resources/workspace/config/*", "resources/workspace/docs/*"]
