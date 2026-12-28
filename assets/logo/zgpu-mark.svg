@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="zero-gpu-trainer logo">
+  <title>zero-gpu-trainer</title>
+  <defs>
+    <linearGradient id="zg-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4338CA"/>
+      <stop offset="1" stop-color="#0891B2"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#zg-bg)"/>
+  <!-- chip pins (none at the top centre: the work leaves the chip there) -->
+  <g stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" opacity="0.85">
+    <path d="M96 76v16M160 76v16"/>
+    <path d="M96 204v16M128 204v16M160 204v16"/>
+    <path d="M52 136h16M52 170h16"/>
+    <path d="M188 136h16M188 170h16"/>
+  </g>
+  <!-- chip body with an opening in the top edge -->
+  <path d="M108 100H84a16 16 0 0 0-16 16v72a16 16 0 0 0 16 16h88a16 16 0 0 0 16-16v-72a16 16 0 0 0-16-16h-24"
+        fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- zero inside the chip: no local GPU -->
+  <ellipse cx="128" cy="160" rx="17" ry="23" fill="none" stroke="#FFFFFF" stroke-width="11"/>
+  <!-- the training run rising out of the chip to the cloud -->
+  <path d="M128 118V44" stroke="#FDE68A" stroke-width="12" stroke-linecap="round"/>
+  <path d="M102 68l26-26 26 26" fill="none" stroke="#FDE68A" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
