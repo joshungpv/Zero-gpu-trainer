@@ -71,6 +71,26 @@ colab:
   repo_ref: null
   # `zgpu run` ALWAYS stops the runtime in a `finally` block (also on errors).
 
+compute:
+  backend: colab                # colab (free Colab runtime, Drive) | ssh (a rented GPU VM or your own server)
+
+# Used when compute.backend is ssh (or `zgpu run --backend ssh`). Key auth only, no passwords here.
+ssh:
+  host: null                    # IP, DNS name or a Host alias from ~/.ssh/config
+  user: null                    # e.g. root (RunPod, Vast.ai) or ubuntu (Lambda)
+  port: 22
+  key_path: null                # e.g. ~/.ssh/id_ed25519 (stays on your machine; never inside this folder)
+  workdir: ~/zgpu               # code, venv, data and state live here on the remote machine
+  python: python3               # interpreter on the remote machine (>= 3.10)
+  venv: true                    # venv with --system-site-packages (reuses a preinstalled torch); false = system python
+  max_runtime_hours: 2          # REQUIRED hard cap: the job is killed on the machine after this (max 72)
+  sync_back: auto               # copy state back after every trial: auto (rsync, else scp) | rsync | scp | none
+  local_mirror: runs            # local copy of the state: runs/<project>/ (Optuna DB, best model, metrics)
+  rclone_remote: null           # optional, e.g. gdrive:zgpu/my-project (rclone set up on the VM) to also copy to Drive
+  options: []                   # extra `ssh -o` options, e.g. [ProxyJump=bastion]
+  reconnects: 5                 # reconnect attempts if the connection drops; the job keeps running meanwhile
+  # zgpu stops the JOB, not the machine: a rented VM keeps billing until you stop it at your provider.
+
 drive:
   backend: auto                 # auto (what `zgpu auth` chose) | colab (profile on a CPU Colab VM) | local (Drive for desktop folder) | api (Drive API)
 

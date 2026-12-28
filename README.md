@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>Mô tả bài toán bằng một câu, chỉ thư mục dữ liệu trên Google Drive, nhận lại model tốt nhất.</b><br>
-  Huấn luyện và tinh chỉnh chạy trên Google Colab. Máy của bạn không cần GPU.
+  Huấn luyện và tinh chỉnh chạy trên Google Colab hoặc một máy GPU thuê qua SSH. Máy của bạn không cần GPU.
 </p>
 
 <p align="center">
@@ -92,6 +92,42 @@ Kết quả trên Drive, ở `MyDrive/zgpu/visdrone/`:
 | `yolo_trials/`, `optuna/` | từng trial (weights mỗi epoch) và study, dùng để chạy tiếp |
 | `spec.md`, `config/`, `logs/` | bản sao trạng thái của lần chạy |
 
+## Ví dụ 3: chạy trên máy GPU thuê qua SSH
+
+Khi Colab không cấp GPU, bạn có thể thuê một máy GPU (RunPod, Vast.ai, Lambda, máy ảo đám mây) hoặc dùng máy chủ của mình. zgpu chỉ cần địa chỉ SSH và khoá SSH, không cần đăng nhập Google.
+
+```bash
+mkdir churn-ssh && cd churn-ssh && zgpu init
+
+# Kiểm tra máy đã vào được bằng khoá (zgpu không dùng mật khẩu)
+ssh -p 22022 -i ~/.ssh/id_ed25519 root@203.0.113.10 nvidia-smi
+
+# Tải dữ liệu thẳng lên máy thuê, chạy tuning và đánh giá, trần cứng 2 giờ
+zgpu run --host root@203.0.113.10:22022 --key ~/.ssh/id_ed25519 --max-hours 2 \
+  --url https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv \
+  --prompt "Dự đoán khách hàng rời mạng (Churn), tối ưu F1, 30 trials"
+```
+
+Dữ liệu đã có sẵn trên máy thì dùng `--drive /workspace/data/visdrone` (đường dẫn trên máy thuê) thay cho `--url`. Muốn khỏi gõ lại, ghi vào `config/experiment.yaml`:
+
+```yaml
+compute:
+  backend: ssh
+ssh:
+  host: 203.0.113.10
+  user: root
+  port: 22022
+  key_path: ~/.ssh/id_ed25519
+  max_runtime_hours: 2        # bắt buộc, tối đa 72
+```
+
+Khác với Colab:
+
+- **Lưu trữ:** máy thuê không mount Drive. Study Optuna, model tốt nhất và metrics nằm ở `~/zgpu/state/<project>/` trên máy đó, và được chép về `runs/<project>/` trên máy bạn sau mỗi trial (rsync, không có thì scp). Có `rclone` trên máy thuê thì đặt `ssh.rclone_remote: gdrive:zgpu/<project>` để chép thêm lên Drive.
+- **Chạy tiếp:** job chạy tách khỏi kết nối SSH. Rớt mạng thì zgpu tự nối lại và đọc tiếp log; tắt máy bạn thì `zgpu remote follow` để xem tiếp. Thuê máy mới thì chạy lại cùng lệnh: zgpu gửi bản study ở `runs/<project>/` lên và tuning chạy tiếp.
+- **Tắt máy:** zgpu luôn dừng job khi xong hoặc khi lỗi, và trên máy thuê job bị cắt ở `ssh.max_runtime_hours` kể cả khi mất kết nối. **Nhưng máy thuê vẫn tính tiền cho tới khi bạn tắt nó trên trang nhà cung cấp.** zgpu nhắc điều này ở cuối mỗi lần chạy.
+- **GPU:** job dùng GPU có sẵn trên máy, `--gpu` không có tác dụng. Lần đầu zgpu tạo venv ở `~/zgpu/venv` (dùng lại torch có sẵn trong image) và cài thư viện cần thiết.
+
 ## Cách hoạt động
 
 ```mermaid
@@ -100,12 +136,12 @@ flowchart LR
   B --> C["Lập kế hoạch<br/>agy / claude / heuristic"]
   C --> D["spec.md<br/>config/experiment.yaml"]
   D --> E["zgpu check<br/>(CPU, máy bạn)"]
-  subgraph COLAB["Google Colab"]
+  subgraph COLAB["Google Colab hoặc máy SSH"]
     F1["tải code + copy dữ liệu"] --> F2["Optuna tuning<br/>lưu lên Drive mỗi trial"]
     F2 --> F3["đánh giá tập test<br/>(một lần)"]
   end
   E --> F1
-  F3 --> G["tắt runtime (luôn luôn)<br/>bảng best_model"]
+  F3 --> G["tắt runtime / dừng job (luôn luôn)<br/>bảng best_model"]
 ```
 
 | Template | Dữ liệu | Model | Metric mặc định |
@@ -123,13 +159,14 @@ Bố cục dữ liệu chi tiết: [docs/DATA_CONVENTIONS.md](docs/DATA_CONVENTI
 |---|---|
 | `zgpu init [thư mục]` | Tạo thư mục làm việc: config, `AGENTS.md`, `logs/`, `.gitignore` |
 | `zgpu auth` | Đăng nhập một lần (Colab CLI + cách đọc Drive). `--check`, `--logout`, `--kaggle-json` |
-| `zgpu run --prompt ... --drive ... \| --url ...` | Luồng đầy đủ. `--dry-run`, `--agent agy\|claude\|none`, `--gpu T4\|L4\|A100\|cpu` |
+| `zgpu run --prompt ... --drive ... \| --url ...` | Luồng đầy đủ. `--dry-run`, `--agent agy\|claude\|none`, `--gpu T4\|L4\|A100\|cpu`, `--host user@máy:cổng --key ... --max-hours ...` (SSH) |
 | `zgpu data fetch --url ... [--url ...] --drive ...` | Tải dữ liệu thẳng vào Drive qua Colab: http(s), Google Drive, Hugging Face, Kaggle |
 | `zgpu check [--strict]` | Kiểm cú pháp, config, đăng nhập, smoke test trên dữ liệu giả |
 | `zgpu watch` | Theo dõi trực tiếp trong terminal |
 | `zgpu status` | Bảng các lần chạy tốt nhất |
 | `zgpu profile --drive ...` | Chỉ in hồ sơ dữ liệu |
 | `zgpu colab status \| run "<lệnh>" \| stop` | Điều khiển runtime Colab bằng tay |
+| `zgpu remote status \| run "<lệnh>" \| stop \| sync \| follow` | Như trên, cho backend đang chọn (Colab hoặc SSH). `sync` chép state về, `follow` xem tiếp log job SSH |
 | `zgpu tune` / `zgpu eval` / `zgpu train` | Các bước chạy trên Colab (job tự gọi) |
 
 ## Cấu hình chính
@@ -138,6 +175,7 @@ Tất cả nằm trong `config/experiment.yaml`, là file YAML phẳng để ng�
 
 - **Ngân sách và điểm dừng:** `tuning.n_trials`, `tuning.timeout_minutes`, `tuning.target_score` (dừng sớm khi đạt), `colab.max_runtime_hours` (trần cứng cho cả job).
 - **GPU:** `colab.gpu`, `colab.gpu_fallbacks` (ví dụ `[L4]`), `colab.alloc_retries`.
+- **Nơi chạy:** `compute.backend: colab` (mặc định) hoặc `ssh`, cùng mục `ssh:` (host, user, port, key_path, workdir, max_runtime_hours, sync_back, rclone_remote).
 - **Agent:** `agent.default: agy`, `agent.fallback: claude`, `agent.timeout_seconds`.
 - **LOCKED:** `split:` và `evaluation:`. Agent không được sửa, trừ khi bạn yêu cầu rõ.
 
@@ -145,8 +183,9 @@ Tất cả nằm trong `config/experiment.yaml`, là file YAML phẳng để ng�
 
 - **Thông tin đăng nhập** nằm trong `~/.zgpu/` (thư mục 0700, file 0600) hoặc keyring của hệ điều hành, không bao giờ trong repo. zgpu không in token ra log.
 - **Không rò rỉ dữ liệu:** split cố định theo seed, tập test chỉ dùng trong `zgpu eval`, dấu vân tay lệch thì từ chối đánh giá.
-- **Không đốt quota:** runtime Colab luôn được tắt trong khối `finally`.
-- **Agent bị giới hạn:** chỉ trả về JSON kế hoạch theo schema. zgpu tự ghi file, bỏ mọi thay đổi ở mục LOCKED, và bỏ kế hoạch nếu agent đổi loại dữ liệu khác với hồ sơ. Quy tắc chung cho mọi agent ở [AGENTS.md](AGENTS.md).
+- **Không đốt quota:** runtime Colab luôn được tắt trong khối `finally`. Với SSH, job luôn bị dừng và có trần giờ chạy ngay trên máy thuê; việc tắt máy thuê là của bạn.
+- **SSH chỉ dùng khoá:** không nhận mật khẩu trong config, khoá phải nằm ngoài thư mục làm việc (thường là `~/.ssh`), và `runs/`, `*.pem`, `id_*` nằm trong `.gitignore`.
+- **Agent bị giới hạn:** chỉ trả về JSON kế hoạch theo schema. zgpu tự ghi file, bỏ mọi thay đổi ở mục LOCKED và ở `compute`/`ssh`, và bỏ kế hoạch nếu agent đổi loại dữ liệu khác với hồ sơ. Quy tắc chung cho mọi agent ở [AGENTS.md](AGENTS.md).
 
 ## Câu hỏi thường gặp
 
@@ -170,7 +209,7 @@ Colab không cấp runtime GPU lúc đó. Thường là hết lượt GPU miễn
 <details>
 <summary><b>Mất kết nối giữa chừng thì sao?</b></summary>
 
-Chạy lại đúng lệnh cũ. Study Optuna và model tốt nhất đã ở trên Drive; trial đang dở được chạy lại với cùng tham số, và YOLO tiếp tục từ `last.pt`.
+Chạy lại đúng lệnh cũ. Study Optuna và model tốt nhất đã ở trên Drive; trial đang dở được chạy lại với cùng tham số, và YOLO tiếp tục từ `last.pt`. Với SSH, job vẫn chạy trên máy thuê khi bạn mất mạng: `zgpu remote follow` để xem tiếp, `zgpu remote sync` để chép state về.
 </details>
 
 <details>
@@ -209,7 +248,7 @@ pip install -e ".[dev]"
 pytest -q tests/test_smoke.py      # hoặc: zgpu check
 ```
 
-Smoke test chạy trên CPU với dữ liệu giả, gồm các lần `zgpu run` đầy đủ với `colab.backend: local` (chạy các bước Colab ngay trên máy), bộ chuyển định dạng phát hiện vật thể, và Colab CLI, agent, Ultralytics giả lập.
+Smoke test chạy trên CPU với dữ liệu giả, gồm các lần `zgpu run` đầy đủ với `colab.backend: local` (chạy các bước Colab ngay trên máy) và với backend SSH, bộ chuyển định dạng phát hiện vật thể, và Colab CLI, ssh/scp/rsync, agent, Ultralytics giả lập.
 
 ## Giấy phép
 

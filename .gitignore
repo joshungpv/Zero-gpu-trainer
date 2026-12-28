@@ -6,6 +6,9 @@ token.json
 client_secret*.json
 .colab-cli-oauth-config.json
 .env
+*.pem
+id_rsa*
+id_ed25519*
 
 # --- python ---
 __pycache__/
@@ -22,6 +25,7 @@ venv/
 data/
 outputs/
 artifacts/
+runs/
 *.db
 *.sqlite
 *.ckpt

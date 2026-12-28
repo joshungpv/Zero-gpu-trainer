@@ -80,6 +80,12 @@ DEFAULTS: dict[str, Any] = {
         "code_sync": "upload", "repo_url": None, "repo_ref": None,
     },
     "drive": {"backend": "auto"},
+    "compute": {"backend": "colab"},
+    "ssh": {
+        "host": None, "user": None, "port": 22, "key_path": None, "workdir": "~/zgpu",
+        "python": "python3", "venv": True, "max_runtime_hours": 2, "sync_back": "auto",
+        "local_mirror": "runs", "rclone_remote": None, "options": [], "reconnects": 5,
+    },
     "agent": {"default": "agy", "fallback": "claude", "timeout_seconds": 300},
 }
 
@@ -188,6 +194,12 @@ def validate_config(cfg: dict) -> list[str]:
     if colab.get("code_sync") == "git" and not colab.get("repo_url"):
         errors.append("colab.repo_url is required when colab.code_sync is git")
 
+    compute = (cfg.get("compute") or {}).get("backend", "colab")
+    if compute not in {"colab", "ssh"}:
+        errors.append("compute.backend must be colab or ssh")
+    if compute == "ssh":
+        errors += validate_ssh(cfg.get("ssh") or {})
+
     if cfg.get("drive", {}).get("backend") not in {"auto", "colab", "local", "api"}:
         errors.append("drive.backend must be auto, colab, local or api")
     hours = colab.get("max_runtime_hours")
@@ -209,6 +221,36 @@ def validate_config(cfg: dict) -> list[str]:
 
     if not cfg.get("paths", {}).get("drive_root"):
         errors.append("paths.drive_root is required (all run state lives there)")
+    return errors
+
+
+SSH_MAX_HOURS_LIMIT = 72  # a typo like 300 h on a rented GPU is expensive; raise the cap here if you mean it
+
+
+def validate_ssh(s: dict) -> list[str]:
+    errors: list[str] = []
+    if not s.get("host"):
+        errors.append("ssh.host is required when compute.backend is ssh")
+    if not isinstance(s.get("port"), int) or not 0 < s["port"] < 65536:
+        errors.append("ssh.port must be a port number")
+    for secret in ("password", "passphrase", "private_key"):
+        if s.get(secret):
+            errors.append(f"ssh.{secret} is not supported: use key auth (ssh.key_path) and keep "
+                          "secrets out of config")
+    key = s.get("key_path")
+    if key:
+        kp = Path(os.path.expanduser(str(key))).resolve()
+        if kp.is_relative_to(WORKSPACE.resolve()):
+            errors.append("ssh.key_path points inside the workspace: keep SSH keys in ~/.ssh so they "
+                          "are never committed or uploaded")
+    hours = s.get("max_runtime_hours")
+    if not isinstance(hours, (int, float)) or isinstance(hours, bool) or not 0 < hours <= SSH_MAX_HOURS_LIMIT:
+        errors.append(f"ssh.max_runtime_hours is required on a paid machine: a number of hours, "
+                      f"0 < h <= {SSH_MAX_HOURS_LIMIT}")
+    if s.get("sync_back") not in {"auto", "rsync", "scp", "none"}:
+        errors.append("ssh.sync_back must be auto, rsync, scp or none")
+    if not isinstance(s.get("options") or [], list):
+        errors.append("ssh.options must be a list of ssh -o options, e.g. ['ProxyJump=bastion']")
     return errors
 
 

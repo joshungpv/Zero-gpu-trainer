@@ -146,7 +146,7 @@ Answer with ONE JSON object and nothing else:
 
 Rules:
 - Allowed config sections: project, task, data, model, training, tuning.
-- Never include `split`, `evaluation`, `paths`, `colab`, `drive` or `agent`.
+- Never include `split`, `evaluation`, `paths`, `colab`, `compute`, `ssh`, `drive` or `agent`.
 - task.type in {task_types}; model.template in {templates}; model.family in {families}.
 - task.primary_metric in {metrics} and must fit task.type; set task.direction to match.
 - task.target must be an existing column (tabular/text). Drop id-like or leaky columns via data.drop_columns.

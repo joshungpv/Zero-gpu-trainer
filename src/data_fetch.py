@@ -19,7 +19,7 @@ import re
 import shlex
 from pathlib import Path
 
-from .colab_client import ColabClient, ColabError, drive_mount_path
+from .colab_client import ColabClient, ColabError
 from .config import PACKAGE_DIR
 
 FETCH_MARKER = "ZGPU_FETCH_JSON="
@@ -69,10 +69,12 @@ def fetch_to_drive(client: ColabClient, url: str, drive_path: str, extract: bool
     kind, ref = classify_url(url)
     if kind.startswith("kaggle") and not kaggle_token:
         raise ColabError("Kaggle needs your token: zgpu auth --kaggle-json ~/Downloads/kaggle.json")
-    dest = drive_mount_path(drive_path)
+    dest = client.data_path(drive_path)
     q = shlex.quote
+    tmp = REMOTE_TMP if "ZGPU_REMOTE_TMP" in os.environ else client.tmp_dir
+    script, kaggle = f"{tmp}/zgpu_fetch.py", client.kaggle_path
     client.mount_drive()
-    client.upload(PACKAGE_DIR / "fetch_remote.py", REMOTE_SCRIPT)
+    client.upload(PACKAGE_DIR / "fetch_remote.py", script)
     token_file = None
     try:
         if kaggle_token:
@@ -81,9 +83,9 @@ def fetch_to_drive(client: ColabClient, url: str, drive_path: str, extract: bool
             fd, token_file = tempfile.mkstemp(prefix="zgpu_kaggle_", suffix=".json")
             with os.fdopen(fd, "w") as fh:
                 fh.write(kaggle_token)
-            client.run_shell(f"mkdir -p {q(str(Path(REMOTE_KAGGLE).parent))}")
-            client.upload(Path(token_file), REMOTE_KAGGLE)
-            client.run_shell(f"chmod 600 {q(REMOTE_KAGGLE)}")
+            client.run_shell(f"mkdir -p {q(str(Path(kaggle).parent))}")
+            client.upload(Path(token_file), kaggle)
+            client.run_shell(f"chmod 600 {q(kaggle)}")
         found: list[str] = []
 
         def on_line(line: str) -> None:
@@ -92,8 +94,8 @@ def fetch_to_drive(client: ColabClient, url: str, drive_path: str, extract: bool
             else:
                 echo(line.rstrip("\n"))
 
-        cmd = (f"python {q(REMOTE_SCRIPT)} --kind {q(kind)} --ref {q(ref)} --dest {q(dest)}"
-               f" --work {q(REMOTE_TMP + '/zgpu_fetch')}"
+        cmd = (f"python {q(script)} --kind {q(kind)} --ref {q(ref)} --dest {q(dest)}"
+               f" --work {q(tmp + '/zgpu_fetch')}"
                + ("" if extract else " --no-extract") + (" --keep-archive" if keep_archive else ""))
         rc = client.run_shell(cmd, timeout_s=6 * 3600, on_line=on_line)
         if rc != 0 or not found:
@@ -105,4 +107,4 @@ def fetch_to_drive(client: ColabClient, url: str, drive_path: str, extract: bool
         if token_file:
             Path(token_file).unlink(missing_ok=True)
         if kaggle_token:  # never leave the token on the VM, even if the runtime is kept
-            client.run_shell(f"rm -f {q(REMOTE_KAGGLE)}")
+            client.run_shell(f"rm -f {q(kaggle)}")
