@@ -13,7 +13,7 @@ from .config import RESOURCES_DIR, WORKSPACE, deep_merge
 # Built-in templates ship inside the package; a workspace may add or override
 # templates in its own `templates/` folder.
 TEMPLATES_DIR = RESOURCES_DIR / "templates"
-MODALITY_TEMPLATE = {"tabular": "tabular", "text": "text", "image": "image"}
+MODALITY_TEMPLATE = {"tabular": "tabular", "text": "text", "image": "image", "detection": "detection"}
 
 
 def _template_dirs() -> list[Path]:

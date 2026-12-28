@@ -9,8 +9,8 @@ project:
   seed: 42
 
 task:
-  type: classification          # classification | regression | text_classification | image_classification
-  modality: tabular             # tabular | text | image
+  type: classification          # classification | regression | text_classification | image_classification | object_detection
+  modality: tabular             # tabular | text | image | detection
   target: label                 # target column (tabular/text) - ignored for image folders
   text_column: null             # text column for text tasks
   primary_metric: f1_macro      # see src/evaluate.py METRICS
@@ -20,6 +20,7 @@ data:
   drive_path: MyDrive/datasets/example   # folder on Drive (path under the Drive root, or a folder id with drive.backend=api)
   files: []                     # files to use; empty = auto (all csv/parquet/tsv/jsonl in the folder)
   drop_columns: []              # id-like / leaky columns to drop
+  format: null                  # object detection only: visdrone | coco | voc | yolo
 
 # LOCKED: the hold-out split. Changing it invalidates every past result.
 split:
@@ -30,7 +31,7 @@ split:
 
 model:
   template: tabular             # templates/<name>.yaml supplies family + search space defaults
-  family: lightgbm              # lightgbm | random_forest | logistic_regression | ridge | tfidf_logreg | resnet18
+  family: lightgbm              # lightgbm | random_forest | logistic_regression | ridge | tfidf_logreg | resnet18 | yolo
   params: {}                    # fixed params merged under tuned params
 
 training:
@@ -62,6 +63,9 @@ colab:
   session: zgpu
   gpu: T4                       # null for CPU; T4 | L4 | A100 | H100 | G4
   max_runtime_hours: 3          # hard cap for the whole remote job; the runtime is stopped after it
+  gpu_fallbacks: []             # tried in order when Colab refuses `gpu`, e.g. [L4] (uses more compute units)
+  alloc_retries: 2              # retries per accelerator when Colab has no capacity right now
+  alloc_retry_seconds: 60       # wait before a retry (grows with each retry)
   code_sync: upload             # upload (send this working tree) | git (clone/pull repo_url on the VM)
   repo_url: null
   repo_ref: null

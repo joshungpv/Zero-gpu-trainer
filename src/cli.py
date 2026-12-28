@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import typer
 
@@ -392,7 +392,8 @@ def run(
     prompt: str = typer.Option(..., "--prompt", "-p", help="Describe the ML problem in plain language."),
     drive: Optional[str] = typer.Option(None, "--drive", "-d",
                                         help="Drive folder with the dataset (path or folder ID/URL). With --url: where to save it."),
-    url: Optional[str] = typer.Option(None, "--url", help="Download the dataset from this link into Drive first."),
+    url: Optional[List[str]] = typer.Option(None, "--url", help="Download the dataset from this link into Drive "
+                                            "first (repeat --url for several files, e.g. train/val/test)."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Only profile + write spec.md/config for review."),
     agent: Optional[str] = typer.Option(None, "--agent", help="agy | claude | none (default: config agent.default)."),
     gpu: Optional[str] = typer.Option(None, "--gpu", help="Override colab.gpu (T4, L4, A100, H100, G4, cpu)."),
@@ -416,8 +417,8 @@ def run(
     if url:
         from .data_fetch import default_target
 
-        drive = drive or default_target(url)
-        write_run_state(run_id=run_id, stage="fetching", status="running", url=url, drive=drive)
+        drive = drive or default_target(url[0])
+        write_run_state(run_id=run_id, stage="fetching", status="running", url=list(url), drive=drive)
         try:
             fetched_profile = do_fetch(base, url, drive, profile_prompt=prompt)
         except Exception as exc:  # noqa: BLE001
@@ -447,8 +448,15 @@ def run(
     agents_cfg = base["agent"]
     first = agent or agents_cfg["default"]
     order = [first] + [a for a in [agents_cfg.get("fallback")] if a and a != first and first != "none"]
-    cfg, spec, planner = make_plan(prompt, prof, drive_path, order, int(agents_cfg["timeout_seconds"]), echo,
-                                   base_cfg=base)
+    from .planner import PlanError
+
+    try:
+        cfg, spec, planner = make_plan(prompt, prof, drive_path, order, int(agents_cfg["timeout_seconds"]), echo,
+                                       base_cfg=base)
+    except PlanError as exc:
+        write_run_state(stage="planned", status="failed", error=str(exc))
+        echo(f"Planning stopped: {exc}\nNothing was sent to Colab.")
+        raise typer.Exit(1)
     if gpu:
         cfg["colab"]["gpu"] = None if gpu.lower() == "cpu" else gpu.upper()
     save_config(cfg, config or CONFIG_PATH, CONFIG_HEADER)
@@ -487,6 +495,7 @@ def run(
     try:
         write_run_state(stage="colab_start", session=cfg["colab"]["session"], gpu=cfg["colab"]["gpu"])
         client.ensure_session()
+        write_run_state(gpu=client.gpu)  # may be a fallback accelerator
         if cfg["colab"]["backend"] != "local":
             client.mount_drive()
         push_code(client, cfg, Path(config or CONFIG_PATH), SPEC_PATH)
@@ -563,7 +572,7 @@ def _print_result(result: dict, cfg: dict) -> None:
 
 
 # ================================================================== data fetch
-def do_fetch(cfg: dict, url: str, drive: str, extract: bool = True, keep_archive: bool = False,
+def do_fetch(cfg: dict, urls, drive: str, extract: bool = True, keep_archive: bool = False,
              profile_prompt: str | None = None):
     """Short CPU runtime with Drive mounted downloads the link into `drive`; always stopped.
 
@@ -573,15 +582,18 @@ def do_fetch(cfg: dict, url: str, drive: str, extract: bool = True, keep_archive
     from .colab_client import make_client, profile_remote
     from .data_fetch import classify_url, fetch_to_drive
 
-    kind, _ = classify_url(url)
-    token = load_kaggle_token() if kind.startswith("kaggle") else None
+    urls = [urls] if isinstance(urls, str) else list(urls)
+    kinds = [classify_url(u)[0] for u in urls]  # fail fast on an unsupported link
+    token = load_kaggle_token() if any(k.startswith("kaggle") for k in kinds) else None
     client = make_client(cfg, session=f"{cfg['colab']['session']}-fetch", gpu=None)
-    echo(f"[fetch] {kind} -> {drive} on a CPU Colab runtime")
+    echo(f"[fetch] {len(urls)} link(s) -> {drive} on a CPU Colab runtime")
     prof = None
     try:
         client.ensure_session()
-        result = fetch_to_drive(client, url, drive, extract, keep_archive, token, echo)
-        echo(f"[fetch] {result['n_files']} file(s), {result['bytes'] / 1e6:.1f} MB in {drive}")
+        for u in urls:
+            needs = classify_url(u)[0].startswith("kaggle")
+            result = fetch_to_drive(client, u, drive, extract, keep_archive, token if needs else None, echo)
+            echo(f"[fetch] {result['kind']}: {result['n_files']} file(s), {result['bytes'] / 1e6:.1f} MB in {drive}")
         if profile_prompt is not None and _drive_backend(cfg) == "colab":
             echo("[profile] reading the new folder on the same runtime")
             prof = profile_remote(client, drive, profile_prompt)
@@ -595,7 +607,8 @@ def do_fetch(cfg: dict, url: str, drive: str, extract: bool = True, keep_archive
 
 @data_app.command("fetch")
 def data_fetch(
-    url: str = typer.Option(..., "--url", help="http(s) link, Google Drive link, Hugging Face or Kaggle dataset."),
+    url: List[str] = typer.Option(..., "--url", help="http(s) link, Google Drive link, Hugging Face or Kaggle "
+                                                    "dataset. Repeat --url to fetch several into the same folder."),
     drive: Optional[str] = typer.Option(None, "--drive", help="Target Drive folder (default MyDrive/zgpu-datasets/<name>)."),
     no_extract: bool = typer.Option(False, help="Keep archives as they are."),
     keep_archive: bool = typer.Option(False, help="Keep the archive next to the extracted files."),
@@ -605,7 +618,7 @@ def data_fetch(
     from .colab_client import ColabError
     from .data_fetch import default_target
 
-    target = drive or default_target(url)
+    target = drive or default_target(url[0])
     try:
         do_fetch(_load(config), url, target, not no_extract, keep_archive)
     except (ColabError, ValueError) as exc:

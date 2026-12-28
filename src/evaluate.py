@@ -67,11 +67,15 @@ METRICS: dict[str, dict[str, Any]] = {
            "fn": lambda y, p, _=None: float(skm.r2_score(y, p))},
     "mape": {"kind": "regression", "direction": "minimize",
              "fn": lambda y, p, _=None: float(skm.mean_absolute_percentage_error(y, p))},
+    # object detection (computed by Ultralytics in src/detection.py)
+    "map50_95": {"kind": "detection", "direction": "maximize", "fn": None},
+    "map50": {"kind": "detection", "direction": "maximize", "fn": None},
 }
 
 DEFAULT_REPORT = {
     "classification": ["accuracy", "f1_macro", "balanced_accuracy", "roc_auc", "log_loss"],
     "regression": ["rmse", "mae", "r2"],
+    "detection": ["map50_95", "map50", "precision", "recall"],
 }
 
 
@@ -97,7 +101,8 @@ def compute_metrics(task_kind: str, y_true, y_pred, y_proba=None,
 
 
 def task_kind(cfg: dict) -> str:
-    return "regression" if cfg["task"]["type"] == "regression" else "classification"
+    return {"regression": "regression", "object_detection": "detection"}.get(cfg["task"]["type"],
+                                                                            "classification")
 
 
 def append_history(row: dict, paths: list[Path]) -> None:
@@ -125,20 +130,31 @@ def run_final_evaluation(cfg: dict, data_dir: str | None = None, run_id: str | N
         raise FileNotFoundError(f"No tuned model found at {best_dir}. Run `zgpu tune` first.")
     best_info = json.loads(best_info_path.read_text(encoding="utf-8"))
 
-    splits = load_splits(cfg, data_dir or cfg["paths"]["local_data"])
-    if best_info.get("split_fingerprint") and best_info["split_fingerprint"] != splits.fingerprint:
+    kind = task_kind(cfg)
+    primary = cfg["task"]["primary_metric"]
+    data_dir = data_dir or cfg["paths"]["local_data"]
+    if kind == "detection":
+        from .detection import evaluate_detection, prepare_detection
+
+        prep = prepare_detection(cfg, data_dir)
+        fingerprint, n_test = prep.fingerprint, prep.counts["test"]
+    else:
+        splits = load_splits(cfg, data_dir)
+        fingerprint, n_test = splits.fingerprint, len(splits.test)
+    if best_info.get("split_fingerprint") and best_info["split_fingerprint"] != fingerprint:
         raise RuntimeError(
             "Split fingerprint changed since tuning (data or split config changed). "
             "Refusing to evaluate: this would leak or mismatch the hold-out set."
         )
 
-    model = load_model(best_dir / "model")
-    y_pred, y_proba = model.predict(splits.test)
-    y_true = splits.y(splits.test)
-    kind = task_kind(cfg)
-    primary = cfg["task"]["primary_metric"]
-    results = compute_metrics(kind, y_true, y_pred, y_proba, primary,
-                              cfg.get("evaluation", {}).get("metrics"))
+    if kind == "detection":
+        results = evaluate_detection(cfg, best_dir / "model" / "best.pt", prep)
+    else:
+        model = load_model(best_dir / "model")
+        y_pred, y_proba = model.predict(splits.test)
+        y_true = splits.y(splits.test)
+        results = compute_metrics(kind, y_true, y_pred, y_proba, primary,
+                                  cfg.get("evaluation", {}).get("metrics"))
 
     run_id = run_id or os.environ.get("ZGPU_RUN_ID") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = drive_root / "runs" / run_id
@@ -152,10 +168,10 @@ def run_final_evaluation(cfg: dict, data_dir: str | None = None, run_id: str | N
         "test_score": results.get(primary),
         "val_score": best_info.get("value"),
         "test_metrics": results,
-        "n_test": int(len(splits.test)),
+        "n_test": int(n_test),
         "best_trial": best_info.get("number"),
         "best_params": best_info.get("params", {}),
-        "split_fingerprint": splits.fingerprint,
+        "split_fingerprint": fingerprint,
         "best_model_path": str(best_dir / "model"),
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -169,7 +185,7 @@ def run_final_evaluation(cfg: dict, data_dir: str | None = None, run_id: str | N
         "task_type": payload["task_type"], "model_family": payload["model_family"],
         "primary_metric": primary, "test_score": payload["test_score"],
         "val_score": payload["val_score"], "n_trials": best_info.get("n_trials"),
-        "best_trial": payload["best_trial"], "split_fingerprint": splits.fingerprint,
+        "best_trial": payload["best_trial"], "split_fingerprint": fingerprint,
         "best_params": json.dumps(payload["best_params"], ensure_ascii=False),
         "metrics_path": str(metrics_path),
     }

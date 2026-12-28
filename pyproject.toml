@@ -21,6 +21,8 @@ dependencies = [
 [project.optional-dependencies]
 # Deep learning models (image tasks). Colab already ships torch/torchvision.
 torch = ["torch>=2.1", "torchvision>=0.16"]
+# Object detection template (Ultralytics YOLO, AGPL-3.0). Installed on Colab automatically.
+detection = ["ultralytics>=8.3", "pillow>=9"]
 # Read Drive metadata locally through the Drive API (drive.backend: api).
 drive = ["google-api-python-client>=2.100", "google-auth-oauthlib>=1.2", "google-auth>=2.23"]
 # Store the Drive token in the OS keyring instead of ~/.zgpu/ (0600).

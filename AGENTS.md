@@ -11,7 +11,8 @@ classic ML model, trained on Google Colab. The local machine never trains.
    config and spec, and run `zgpu check` (smoke test on fake data). All real
    training runs on Colab through `src/colab_client.py`.
 2. **No data leakage.** Do not change the split logic in `src/data_loader.py`
-   (`make_splits`, `split_fingerprint`) or the final evaluation in
+   (`make_splits`, `split_fingerprint`) or `src/detection.py` (`assign_splits`),
+   the format converters in `src/detection.py`, or the final evaluation in
    `src/evaluate.py` (`compute_metrics`, `run_final_evaluation`), and do not
    edit the `split:` or `evaluation:` sections of `config/experiment.yaml`,
    unless the user explicitly asks. Never tune, select features or pick a model
@@ -19,7 +20,9 @@ classic ML model, trained on Google Colab. The local machine never trains.
 3. **Plan, don't rewrite.** When `zgpu run` calls you, return only the JSON plan
    (`config` overrides + `spec_markdown`). Training code is fixed per template
    (packaged `src/resources/templates/*.yaml`, optional workspace `templates/*.yaml`,
-   + `src/train.py`). Pick a template; do not write new model code.
+   + `src/train.py`). Pick a template; do not write new model code. For object
+   detection set only `data.format` (visdrone, coco, voc, yolo); the fixed converters
+   do the rest. Never change `task.modality` away from what the profile found.
 4. **Credentials never enter the repo.** Tokens live in `~/.zgpu/` (0600) or the OS
    keyring. Never print, log, copy or commit tokens, `credentials.json`,
    `token.json` or client secrets.
