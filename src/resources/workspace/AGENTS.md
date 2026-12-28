@@ -1,45 +1,84 @@
-# AGENTS.md — rules for every coding agent (agy, claude, others)
+# AGENTS.md — rules for every coding agent (Claude Code, agy, others)
 
 This is the single source of rules. `CLAUDE.md` and `GEMINI.md` only import this file.
 
-## What this repo is
-`zgpu` turns a plain-language prompt + a Google Drive dataset folder into a tuned
-classic ML model, trained on Google Colab, or on any machine reachable by SSH
-(`compute.backend: ssh`, e.g. a rented GPU VM). The local machine never trains.
+## What zgpu is for you
+There is no GPU on this machine. `zgpu` gives you one command set to run **your own code**
+on a remote GPU, wherever it is:
 
-## Invariant rules
-1. **Zero local GPU.** Locally you may only read metadata / small samples, write
-   config and spec, and run `zgpu check` (smoke test on fake data). All real
-   training runs remotely: Colab through `src/colab_client.py`, or the SSH machine
-   through `src/ssh_client.py`.
-2. **No data leakage.** Do not change the split logic in `src/data_loader.py`
+| Target (`-t`) | What it is | Code lives in | Outputs live in |
+|---|---|---|---|
+| `colab` (default) | a Google Colab runtime | `MyDrive/zgpu/<project>/code` | `MyDrive/zgpu/<project>/runs/<job>/` |
+| `gpu0`, `gpu1`, ... | a Host from the user's `~/.ssh/config` (or `targets:` in config) | `~/zgpu/projects/<project>/code` on that machine | `~/zgpu/projects/<project>/runs/<job>/` there; `zgpu sync` copies them to `./runs/<project>/` |
+
+`<project>` is the folder name (or `project.name` in `config/experiment.yaml`). The default
+target comes from `bridge.target` in config or `$ZGPU_TARGET`. Only pass `-t` when the user
+asks for a machine.
+
+## The loop
+```bash
+zgpu up [-t TARGET] [--gpu T4|L4|A100|cpu] [--max-hours 3]   # once per session; mounts Drive once
+zgpu exec [-t TARGET] --push --detach "python train.py --epochs 20"
+zgpu status [-t TARGET] --json        # runtime, minutes left, jobs; exit 0 = up, 3 = no runtime
+zgpu logs [-t TARGET] -f [JOB]        # follow until the job ends; exit code = the job's
+zgpu kill [-t TARGET] [JOB]           # stop a job, keep the runtime
+zgpu sync -t gpu0                     # ssh targets: copy runs/ back here
+zgpu down [-t TARGET]                 # ALWAYS when you are done
+```
+- `zgpu exec "..."` without `--detach` streams the output and returns the job's exit code.
+  Use `--detach` for anything longer than a few minutes, then poll `zgpu status --json`
+  or `zgpu logs -f`. A dropped connection never kills a job.
+- `zgpu push` (or `exec --push`) copies the project: git-tracked + untracked files, `.gitignore`
+  respected, files over 50 MB skipped, `.env`, keys and tokens never sent. `--delete` mirrors
+  deletions too.
+- Jobs get these environment variables: `ZGPU_RUN_DIR` (write ALL outputs here),
+  `ZGPU_JOB_ID`, `ZGPU_CODE_DIR`, `ZGPU_PROJECT_DIR`, `ZGPU_DATA_DIR` (`<project>/data`).
+
+## Rules
+1. **Train remotely, never here.** Locally: edit code and run quick CPU checks on a small sample.
+   Real training goes through `zgpu exec`.
+2. **Outputs go to `$ZGPU_RUN_DIR`.** Models, checkpoints, metrics, plots. Nothing important
+   only on the VM's local disk: a Colab runtime can disappear at any time.
+3. **Checkpoint and resume.** Save a checkpoint to `$ZGPU_RUN_DIR` at least every epoch and make
+   the script resume from a given checkpoint path, so a lost runtime costs one epoch.
+4. **Budget.** Do not raise `--max-hours` beyond what the user asked for. A Colab runtime from
+   `zgpu up` keeps using the user's quota until `zgpu down` or the cap; run `zgpu down` as soon as
+   the work is finished. On ssh targets `down` stops jobs only; never try to shut a machine down.
+5. **Dependencies.** Colab already has torch, numpy, pandas, scikit-learn. Install the rest once per
+   runtime: `zgpu exec "pip install -r requirements.txt"`.
+6. **Data.** Do not push datasets. Ask the user where the data is, or put it on Drive with
+   `zgpu data fetch --url <link> --drive MyDrive/zgpu/<project>/data` (downloads on Colab, not here),
+   and read it from `$ZGPU_DATA_DIR`.
+7. **Credentials never enter the repo or the logs.** Tokens live in `~/.zgpu/` (0600) or the OS
+   keyring, SSH keys in `~/.ssh`. Never print, copy or commit tokens, `credentials.json`,
+   `token.json`, client secrets or keys.
+8. **Honest evaluation.** Keep a held-out test split that you never tune on, and say which split a
+   reported score comes from. For important results the user can re-score with the locked `zgpu eval`.
+9. **Do not change `bridge:`, `targets:`, `compute:` or `ssh:` in config.** Where a job runs and what it
+   costs is the user's choice.
+
+## Optional: the prompt-driven pipeline (`zgpu run --prompt ...`)
+When the user asks for `zgpu run`, zgpu itself profiles the data, plans with an agent, tunes and
+evaluates with fixed templates. Then these rules apply as well:
+1. **No data leakage.** Do not change the split logic in `src/data_loader.py`
    (`make_splits`, `split_fingerprint`) or `src/detection.py` (`assign_splits`),
    the format converters in `src/detection.py`, or the final evaluation in
    `src/evaluate.py` (`compute_metrics`, `run_final_evaluation`), and do not
    edit the `split:` or `evaluation:` sections of `config/experiment.yaml`,
-   unless the user explicitly asks. Never tune, select features or pick a model
-   using the test split. The test split is touched once, in `zgpu eval`.
-3. **Plan, don't rewrite.** When `zgpu run` calls you, return only the JSON plan
+   unless the user explicitly asks. The test split is touched once, in `zgpu eval`.
+2. **Plan, don't rewrite.** When `zgpu run` calls you, return only the JSON plan
    (`config` overrides + `spec_markdown`). Training code is fixed per template
    (packaged `src/resources/templates/*.yaml`, optional workspace `templates/*.yaml`,
    + `src/train.py`). Pick a template; do not write new model code. For object
-   detection set only `data.format` (visdrone, coco, voc, yolo); the fixed converters
-   do the rest. Never change `task.modality` away from what the profile found.
-4. **Credentials never enter the repo.** Tokens live in `~/.zgpu/` (0600) or the OS
-   keyring. Never print, log, copy or commit tokens, `credentials.json`,
-   `token.json` or client secrets. SSH keys stay in `~/.ssh`; config holds only
-   their path, never a key or a password.
-5. **Fault tolerance.** Optuna state and the best model are written under
-   `paths.drive_root` after every trial. Keep it that way; never store the only
-   copy of state on the Colab VM. On the SSH backend the state sits on the
-   machine's disk and is copied back to `runs/<project>/` after every trial.
-6. **Budget.** Respect `tuning.n_trials`, `tuning.timeout_minutes`,
-   `tuning.target_score`, `colab.max_runtime_hours` and `ssh.max_runtime_hours`.
-   `zgpu run` always stops the runtime (Colab) or the job (SSH) in a `finally`
-   block; keep that guarantee. Never change `compute:` or `ssh:`: where a job runs
-   and what it costs is the user's choice.
+   detection set only `data.format` (visdrone, coco, voc, yolo). Never change
+   `task.modality` away from what the profile found.
+3. **Fault tolerance and budget.** Optuna state and the best model are written under
+   `paths.drive_root` after every trial (on the SSH backend: the machine's disk, copied back to
+   `runs/<project>/`). Respect `tuning.n_trials`, `tuning.timeout_minutes`, `tuning.target_score`,
+   `colab.max_runtime_hours` and `ssh.max_runtime_hours`. `zgpu run` stops its runtime (or job) in a
+   `finally` block, except a runtime the user opened with `zgpu up`, which it reuses and leaves up.
 
-## Flat experiment state (read this first when you join mid-way)
+Flat state of that pipeline (read it first when you join mid-way):
 | File | What it tells you |
 |---|---|
 | `spec.md` | the request, data summary, hypothesis, metric, budget, assumptions |
@@ -50,13 +89,7 @@ classic ML model, trained on Google Colab, or on any machine reachable by SSH
 | `logs/experiment_history.csv` | every finished run with its test score |
 | `<drive_root>/` on Drive | Optuna DB, best model, metrics.json per run |
 
-To continue a run: read these, fix the config if needed (never the LOCKED parts),
-then `zgpu run --prompt ... --drive ...` again; tuning resumes from the Drive study.
-
-## Useful commands
-`zgpu init` · `zgpu check` · `zgpu run --dry-run ...` · `zgpu status` · `zgpu watch` ·
-`zgpu colab status|run|stop` · `zgpu remote status|run|stop|sync|follow` ·
-`zgpu profile --drive ...` · `zgpu data fetch --url ... --drive ...`
-
-Downloading data: use `zgpu data fetch` (runs on Colab, straight into Drive). Never
-download datasets to this machine, and never print or copy the Kaggle token.
+## Other commands
+`zgpu init` · `zgpu check` · `zgpu run --dry-run ...` · `zgpu watch` · `zgpu profile --drive ...` ·
+`zgpu data fetch --url ... --drive ...` · `zgpu remote status|run|stop|sync|follow` (for `zgpu run`
+with `compute.backend: ssh`) · `zgpu colab status|run|stop` (same as `zgpu status|exec|down`).

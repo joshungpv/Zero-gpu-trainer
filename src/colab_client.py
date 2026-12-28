@@ -49,8 +49,9 @@ def parse_drive_ref(ref: str) -> tuple[str, str]:
     return "path", ref
 
 
-def drive_mount_path(drive_path: str, mount: str = "/content/drive") -> str:
+def drive_mount_path(drive_path: str, mount: str | None = None) -> str:
     """Map 'MyDrive/x', 'x' or '/content/drive/MyDrive/x' to the path on the Colab VM."""
+    mount = mount or os.environ.get("ZGPU_DRIVE_MOUNT", "/content/drive")
     raw = drive_path.strip()
     if raw.startswith("/"):  # already a filesystem path (/content/drive/..., or local for tests)
         return raw
@@ -132,8 +133,9 @@ def allocation_hint(tried: list, last: str) -> str:
 class ColabClient:
     """Common interface. All methods raise ColabError on failure."""
 
-    persistent = False           # True when zgpu does not own the machine (ssh backend)
-    tmp_dir = "/content"         # scratch space on the VM
+    persistent = False           # True when zgpu does not own the machine (ssh backend, or a `zgpu up` runtime)
+    drive_mounted = False        # skip `colab drivemount` (and Google's consent prompt) when already mounted
+    tmp_dir = os.environ.get("ZGPU_REMOTE_TMP", "/content")  # scratch space on the VM
     kaggle_path = "/root/.kaggle/kaggle.json"
 
     def __init__(self, session: str, gpu: str | None = None):
@@ -225,7 +227,10 @@ class ColabCliClient(ColabClient):
 
     def mount_drive(self) -> None:
         # Interactive on purpose: the first mount may print a consent link and wait for Enter.
+        if self.drive_mounted:
+            return
         self._run(["drivemount", "-s", self.session], capture=False)
+        self.drive_mounted = True
 
     def stop(self) -> None:
         self._run(["stop", "-s", self.session], check=False)
