@@ -4,12 +4,14 @@ This is the single source of rules. `CLAUDE.md` and `GEMINI.md` only import this
 
 ## What this repo is
 `zgpu` turns a plain-language prompt + a Google Drive dataset folder into a tuned
-classic ML model, trained on Google Colab. The local machine never trains.
+classic ML model, trained on Google Colab, or on any machine reachable by SSH
+(`compute.backend: ssh`, e.g. a rented GPU VM). The local machine never trains.
 
 ## Invariant rules
 1. **Zero local GPU.** Locally you may only read metadata / small samples, write
    config and spec, and run `zgpu check` (smoke test on fake data). All real
-   training runs on Colab through `src/colab_client.py`.
+   training runs remotely: Colab through `src/colab_client.py`, or the SSH machine
+   through `src/ssh_client.py`.
 2. **No data leakage.** Do not change the split logic in `src/data_loader.py`
    (`make_splits`, `split_fingerprint`) or `src/detection.py` (`assign_splits`),
    the format converters in `src/detection.py`, or the final evaluation in
@@ -25,13 +27,17 @@ classic ML model, trained on Google Colab. The local machine never trains.
    do the rest. Never change `task.modality` away from what the profile found.
 4. **Credentials never enter the repo.** Tokens live in `~/.zgpu/` (0600) or the OS
    keyring. Never print, log, copy or commit tokens, `credentials.json`,
-   `token.json` or client secrets.
+   `token.json` or client secrets. SSH keys stay in `~/.ssh`; config holds only
+   their path, never a key or a password.
 5. **Fault tolerance.** Optuna state and the best model are written under
    `paths.drive_root` after every trial. Keep it that way; never store the only
-   copy of state on the Colab VM.
+   copy of state on the Colab VM. On the SSH backend the state sits on the
+   machine's disk and is copied back to `runs/<project>/` after every trial.
 6. **Budget.** Respect `tuning.n_trials`, `tuning.timeout_minutes`,
-   `tuning.target_score` and `colab.max_runtime_hours`. `zgpu run` always stops
-   the runtime in a `finally` block; keep that guarantee.
+   `tuning.target_score`, `colab.max_runtime_hours` and `ssh.max_runtime_hours`.
+   `zgpu run` always stops the runtime (Colab) or the job (SSH) in a `finally`
+   block; keep that guarantee. Never change `compute:` or `ssh:`: where a job runs
+   and what it costs is the user's choice.
 
 ## Flat experiment state (read this first when you join mid-way)
 | File | What it tells you |
@@ -49,7 +55,8 @@ then `zgpu run --prompt ... --drive ...` again; tuning resumes from the Drive st
 
 ## Useful commands
 `zgpu init` · `zgpu check` · `zgpu run --dry-run ...` · `zgpu status` · `zgpu watch` ·
-`zgpu colab status|run|stop` · `zgpu profile --drive ...` · `zgpu data fetch --url ... --drive ...`
+`zgpu colab status|run|stop` · `zgpu remote status|run|stop|sync|follow` ·
+`zgpu profile --drive ...` · `zgpu data fetch --url ... --drive ...`
 
 Downloading data: use `zgpu data fetch` (runs on Colab, straight into Drive). Never
 download datasets to this machine, and never print or copy the Kaggle token.

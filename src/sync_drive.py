@@ -13,6 +13,7 @@ flat state files (spec.md, config, logs) next to it.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 import tarfile
@@ -70,6 +71,9 @@ def copy_tree(src: Path, dst: Path, extract: bool = False) -> int:
 
 
 def resolve_drive_data(cfg: dict) -> Path:
+    raw_path = os.path.expanduser(str(cfg["data"]["drive_path"]))
+    if Path(raw_path).is_absolute() and Path(raw_path).exists():
+        return Path(raw_path)
     if Path(str(cfg["data"]["drive_path"])).is_absolute() and Path(cfg["data"]["drive_path"]).exists():
         return Path(cfg["data"]["drive_path"])  # already a filesystem path (mounted or local)
     raw = str(cfg["data"]["drive_path"]).strip().strip("/")
@@ -83,9 +87,11 @@ def resolve_drive_data(cfg: dict) -> Path:
 
 def to_local(cfg: dict) -> None:
     src = resolve_drive_data(cfg)
-    dst = Path(cfg["paths"]["local_data"])
+    dst = Path(os.path.expanduser(str(cfg["paths"]["local_data"])))
     if not src.exists():
-        sys.exit(f"[sync] dataset not found on Drive: {src} (is Drive mounted?)")
+        sys.exit(f"[sync] dataset not found: {src} (Drive mounted? on the ssh backend: is the path on the machine?)")
+    if src.resolve() == dst.resolve():  # ssh backend: the data already sits on the machine's disk
+        print(f"[sync] dataset used in place: {src} (archives are extracted next to themselves)")
     dst.mkdir(parents=True, exist_ok=True)
     n = copy_tree(src, dst, extract=True)
     print(f"[sync] {n} file(s) copied {src} -> {dst}")

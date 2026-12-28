@@ -19,6 +19,8 @@ import pandas as pd
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 os.environ["ZGPU_IN_SMOKE"] = "1"
+# The local backend runs `python` from PATH: make it this interpreter even when the venv is not activated.
+os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
 # Keep spec.md / logs written by tests out of the repo (read at import time by src.config).
 os.environ["ZGPU_STATE_DIR"] = tempfile.mkdtemp(prefix="zgpu_smoke_state_")
 
@@ -505,7 +507,7 @@ def test_end_to_end_detection_run_on_local_backend():
                            cwd=REPO, env=env, text=True, capture_output=True, timeout=600)
         out = r.stdout + r.stderr
         assert r.returncode == 0, out[-3000:]
-        assert "map50_95" in out and "best_model on Drive" in out and "stopping runtime" in out
+        assert "map50_95" in out and "best_model (on Drive)" in out and "stopping runtime" in out
         saved = load_config(conf)
         assert saved["data"]["format"] == "visdrone" and saved["model"]["family"] == "yolo"
 
@@ -680,7 +682,7 @@ def test_end_to_end_run_on_local_backend():
                            cwd=REPO, env=env, text=True, capture_output=True, timeout=600)
         out = r.stdout + r.stderr
         assert r.returncode == 0, out[-3000:]
-        assert "best_model on Drive" in out and "stopping runtime" in out
+        assert "best_model (on Drive)" in out and "stopping runtime" in out
         state = json.loads((tmp / "state" / "logs" / "run_state.json").read_text())
         assert state["stage"] == "done" and state["runtime_stopped"] is True
         assert (tmp / "state" / "spec.md").exists()
@@ -747,3 +749,165 @@ if __name__ == "__main__":  # plain runner when pytest is not installed
             print(f"FAIL {name}: {exc!r}")
     print(f"{'FAILED' if failed else 'OK'}: {failed} failed")
     sys.exit(1 if failed else 0)
+
+
+# ------------------------------------------------------------------ ssh backend (fake ssh/scp/rsync)
+FAKE_SSH = r"""#!/usr/bin/env python3
+# Fake `ssh`: run the remote command locally with HOME = the fake machine's home.
+import os, subprocess, sys
+args, i = sys.argv[1:], 0
+while i < len(args) and args[i].startswith("-"):
+    i += 2 if args[i] in ("-p", "-o", "-i", "-P", "-J") else 1
+target, cmd = args[i], " ".join(args[i + 1:])
+log = os.environ.get("ZGPU_FAKE_SSH_LOG")
+if log:
+    open(log, "a").write(target + "\n")
+if os.environ.get("ZGPU_FAKE_SSH_DOWN"):
+    sys.stderr.write("ssh: connect to host fake port 22: Connection refused\n"); sys.exit(255)
+env = {"PATH": os.environ["PATH"], "HOME": os.environ["ZGPU_FAKE_REMOTE_HOME"], "LANG": "C.UTF-8"}
+sys.exit(subprocess.call(["sh", "-c", cmd], env=env))
+"""
+FAKE_SCP = r"""#!/usr/bin/env python3
+import shutil, sys
+args = [a for a in sys.argv[1:]]
+paths, i = [], 0
+while i < len(args):
+    if args[i] in ("-P", "-o", "-i"):
+        i += 2; continue
+    if args[i].startswith("-"):
+        i += 1; continue
+    paths.append(args[i]); i += 1
+src, dst = [p.split(":", 1)[1] if ":" in p and not p.startswith("/") else p for p in paths[-2:]]
+shutil.copy2(src, dst)
+"""
+FAKE_RSYNC = r"""#!/usr/bin/env python3
+import shutil, sys
+args, paths, i = sys.argv[1:], [], 0
+while i < len(args):
+    if args[i] == "-e":
+        i += 2; continue
+    if args[i].startswith("-"):
+        i += 1; continue
+    paths.append(args[i]); i += 1
+src, dst = [p.split(":", 1)[1] if ":" in p and not p.startswith("/") else p for p in paths[-2:]]
+shutil.copytree(src, dst, dirs_exist_ok=True)
+"""
+
+
+def _fake_ssh_env(tmp: Path) -> dict:
+    bin_dir = tmp / "fakebin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in (("ssh", FAKE_SSH), ("scp", FAKE_SCP), ("rsync", FAKE_RSYNC)):
+        f = bin_dir / name
+        f.write_text(body.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
+        f.chmod(0o755)
+    (tmp / "remote_home").mkdir(exist_ok=True)
+    return {**os.environ, "ZGPU_SSH_BIN": str(bin_dir / "ssh"), "ZGPU_SCP_BIN": str(bin_dir / "scp"),
+            "ZGPU_RSYNC_BIN": str(bin_dir / "rsync"), "ZGPU_FAKE_REMOTE_HOME": str(tmp / "remote_home"),
+            "ZGPU_FAKE_SSH_LOG": str(tmp / "ssh.log"), "ZGPU_STATE_DIR": str(tmp / "state"),
+            "ZGPU_SKIP_PIP": "1", "ZGPU_HOME": str(tmp / ".zgpu"), "ZGPU_IN_SMOKE": "1"}
+
+
+def _ssh_cfg(tmp: Path, **over) -> Path:
+    from src.config import save_config
+
+    cfg = tmp_cfg(tmp, tuning={"n_trials": 2}, compute={"backend": "ssh"},
+                  ssh={"host": "gpu-box", "user": "root", "port": 2222, "workdir": "~/zgpu",
+                       "python": sys.executable, "venv": False, "max_runtime_hours": 1})
+    cfg = deep_merge(cfg, over)
+    conf = tmp / "experiment.yaml"
+    save_config(cfg, conf)
+    return conf
+
+
+def test_ssh_config_validation():
+    from src.config import validate_ssh
+
+    ok = {"host": "h", "port": 22, "max_runtime_hours": 2, "sync_back": "auto", "options": []}
+    assert validate_ssh(ok) == []
+    assert any("max_runtime_hours" in e for e in validate_ssh({**ok, "max_runtime_hours": None}))
+    assert any("max_runtime_hours" in e for e in validate_ssh({**ok, "max_runtime_hours": 500}))
+    assert any("password" in e for e in validate_ssh({**ok, "password": "hunter2"}))
+    assert any("ssh.host" in e for e in validate_ssh({**ok, "host": None}))
+    assert any("inside the workspace" in e for e in validate_ssh({**ok, "key_path": str(REPO / "id_ed25519")}))
+    cfg = load_config()
+    cfg["compute"]["backend"] = "ssh"
+    assert any("ssh.host" in e for e in validate_config(cfg))
+
+
+def test_end_to_end_run_on_ssh_backend():
+    """`zgpu run --backend ssh`: profile on the machine -> plan -> check -> detached job -> state copied
+    back after trials -> job stopped, with the billing reminder. Rerun resumes the study."""
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = _fake_ssh_env(tmp)
+        remote_data = tmp / "remote_home" / "zgpu" / "data" / "churn"
+        make_tabular(remote_data)
+        conf = _ssh_cfg(tmp)
+        cmd = [sys.executable, "-m", "src.cli", "run", "--prompt", "dự đoán churn, 2 trials",
+               "--drive", "churn", "--agent", "none", "--config", str(conf)]
+        r = subprocess.run(cmd, cwd=REPO, env=env, text=True, capture_output=True, timeout=600)
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out[-3000:]
+        assert "connected to root@gpu-box" in out and "job started on root@gpu-box" in out
+        assert "still running and billing" in out
+        saved = load_config(conf)
+        project = saved["project"]["name"]
+        mirror = tmp / "state" / "runs" / project
+        assert any((mirror / "optuna").glob("*.db")), list(mirror.rglob("*"))
+        assert (mirror / "best").exists()
+        state = json.loads((tmp / "state" / "logs" / "run_state.json").read_text())
+        assert state["stage"] == "done" and state["job_stopped"] is True and state["backend"] == "ssh"
+        assert saved["paths"]["drive_root"] == str(tmp / "remote_home" / "zgpu" / "state" / project)
+        assert saved["tuning"]["timeout_minutes"] <= 51  # clipped under the 1 h hard cap
+        assert "root@gpu-box" in (tmp / "ssh.log").read_text()
+
+        # fresh machine: the local mirror is pushed back and the study resumes (2 + 2 trials)
+        import shutil
+
+        shutil.rmtree(tmp / "remote_home" / "zgpu" / "state")
+        shutil.rmtree(tmp / "remote_home" / "zgpu" / "work")
+        r2 = subprocess.run(cmd, cwd=REPO, env=env, text=True, capture_output=True, timeout=600)
+        out2 = r2.stdout + r2.stderr
+        assert r2.returncode == 0, out2[-3000:]
+        assert "tuning resumes on this machine" in out2 and "resuming study" in out2
+        assert "2 done, 0 to go" in out2
+
+        s = subprocess.run([sys.executable, "-m", "src.cli", "remote", "status", "--config", str(conf)],
+                           cwd=REPO, env=env, text=True, capture_output=True, timeout=60)
+        assert s.returncode == 0 and "job: finished (exit 0)" in s.stdout, s.stdout + s.stderr
+
+
+def test_ssh_job_is_stopped_on_failure_and_unreachable_host_is_reported():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        env = _fake_ssh_env(tmp)
+        make_tabular(tmp / "remote_home" / "zgpu" / "data" / "churn")
+        conf = _ssh_cfg(tmp)
+        r = subprocess.run([sys.executable, "-m", "src.cli", "run", "--prompt", "predict churn",
+                            "--drive", "missing_folder", "--agent", "none", "--config", str(conf)],
+                           cwd=REPO, env=env, text=True, capture_output=True, timeout=300)
+        assert r.returncode == 1 and "Remote profiling failed" in r.stdout, r.stdout + r.stderr
+
+        down = {**env, "ZGPU_FAKE_SSH_DOWN": "1"}
+        r = subprocess.run([sys.executable, "-m", "src.cli", "run", "--prompt", "predict churn",
+                            "--drive", "churn", "--agent", "none", "--config", str(conf),
+                            "--host", "ubuntu@other-box:2200"],
+                           cwd=REPO, env=down, text=True, capture_output=True, timeout=120)
+        assert r.returncode == 1 and "Cannot SSH to ubuntu@other-box:2200" in r.stdout, r.stdout + r.stderr
+
+        # a job that fails on the machine: the finally block still stops it and prints the reminder
+        from src.ssh_client import SshClient
+
+        os.environ.update({k: env[k] for k in ("ZGPU_SSH_BIN", "ZGPU_SCP_BIN", "ZGPU_RSYNC_BIN",
+                                                "ZGPU_FAKE_REMOTE_HOME", "ZGPU_SKIP_PIP")})
+        try:
+            client = SshClient(load_config(conf))
+            client.ensure_session()
+            rc = client.run_job("echo working; sleep 1; exit 3", timeout_s=60)
+            assert rc == 3
+            rc = client.run_job("sleep 30", timeout_s=2)  # remote hard cap via `timeout`
+            assert rc == 124
+        finally:
+            for k in ("ZGPU_SSH_BIN", "ZGPU_SCP_BIN", "ZGPU_RSYNC_BIN", "ZGPU_FAKE_REMOTE_HOME"):
+                os.environ.pop(k, None)

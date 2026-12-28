@@ -132,8 +132,16 @@ def allocation_hint(tried: list, last: str) -> str:
 class ColabClient:
     """Common interface. All methods raise ColabError on failure."""
 
+    persistent = False           # True when zgpu does not own the machine (ssh backend)
+    tmp_dir = "/content"         # scratch space on the VM
+    kaggle_path = "/root/.kaggle/kaggle.json"
+
     def __init__(self, session: str, gpu: str | None = None):
         self.session, self.gpu = session, gpu
+
+    def data_path(self, ref: str) -> str:
+        """Where a --drive folder is seen on the VM."""
+        return drive_mount_path(ref)
 
     def ensure_session(self) -> None: ...
     def exists(self) -> bool: ...
@@ -291,7 +299,16 @@ class LocalClient(ColabClient):
             return 124
 
 
+def compute_backend(cfg: dict) -> str:
+    """colab (default) or ssh. colab.backend: local still runs everything on this machine (tests)."""
+    return (cfg.get("compute") or {}).get("backend") or "colab"
+
+
 def make_client(cfg: dict, session: str | None = None, gpu: str | None | bool = True) -> ColabClient:
+    if compute_backend(cfg) == "ssh":
+        from .ssh_client import SshClient
+
+        return SshClient(cfg)
     colab = cfg["colab"]
     name = session or colab["session"]
     the_gpu = colab.get("gpu") if gpu is True else (gpu or None)
@@ -320,13 +337,13 @@ def build_job_script(cfg: dict, run_id: str, steps: tuple[str, ...] = ("tune", "
     if cfg["colab"].get("code_sync") == "git":
         if not os.environ.get("ZGPU_SKIP_PIP"):
             spec = ".[detection]" if cfg["model"].get("family") == "yolo" else "."
-            lines.append(f"python -m pip install -q -e {q(spec)} 2>&1 | tail -n 3")
+            lines.append(f"python -m pip install -q --disable-pip-version-check -e {q(spec)} 2>&1 | tail -n 3")
     else:  # uploaded bundle: the package sits in ./zgpu, run it from there
         lines.append(f"export PYTHONPATH={q(code)}${{PYTHONPATH:+:$PYTHONPATH}} ZGPU_WORKSPACE={q(code)}")
         if not os.environ.get("ZGPU_SKIP_PIP"):
             extra = ["ultralytics>=8.3"] if cfg["model"].get("family") == "yolo" else []
             reqs = " ".join(q(r) for r in runtime_requirements() + extra)
-            lines.append(f"python -m pip install -q {reqs} 2>&1 | tail -n 3")
+            lines.append(f"python -m pip install -q --disable-pip-version-check {reqs} 2>&1 | tail -n 3")
     conf = q(f"{code}/config/experiment.yaml")
     lines.append(f"python -m zgpu.sync_drive to_local --config {conf}")
     if "tune" in steps:
@@ -373,7 +390,7 @@ def profile_remote(client: ColabClient, drive_path: str, prompt: str) -> dict:
     import json
 
     client.mount_drive()
-    remote_script = "/content/zgpu_profiler.py"
+    remote_script = f"{client.tmp_dir}/zgpu_profiler.py"
     client.upload(PACKAGE_DIR / "profiler.py", remote_script)
     found: list[str] = []
 
@@ -383,10 +400,10 @@ def profile_remote(client: ColabClient, drive_path: str, prompt: str) -> dict:
         else:
             print(line, end="", flush=True)
 
-    cmd = f"python {remote_script} {shlex.quote(drive_mount_path(drive_path))} {shlex.quote(prompt)}"
+    cmd = f"python {remote_script} {shlex.quote(client.data_path(drive_path))} {shlex.quote(prompt)}"
     rc = client.run_shell(cmd, timeout_s=900, on_line=on_line)
     if rc != 0 or not found:
-        raise ColabError(f"Remote profiling failed (exit {rc}). Check the Drive path: {drive_path}")
+        raise ColabError(f"Remote profiling failed (exit {rc}). Check the data path: {drive_path}")
     return json.loads(found[-1])
 
 

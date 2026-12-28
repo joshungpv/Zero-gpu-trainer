@@ -10,6 +10,10 @@ client_secret*.json
 # --- local data / artifacts (they live on Drive) ---
 data/
 outputs/
+runs/          # zgpu ssh backend: local copy of the remote state
+*.pem
+id_rsa*
+id_ed25519*
 *.db
 *.sqlite
 *.ckpt
