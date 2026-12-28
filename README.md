@@ -66,18 +66,22 @@ Lưu ý:
 - Nếu Colab báo "Allocation refused" (hết lượt GPU miễn phí, hoặc còn runtime cũ): xem `zgpu colab status`, tắt runtime thừa, chờ một lúc, hoặc thử `--gpu L4` (Colab Pro). Có thể đặt `colab.gpu_fallbacks: [L4]` trong config để tự thử GPU khác.
 - YOLO dùng thư viện Ultralytics, giấy phép **AGPL-3.0**: kiểm tra điều khoản trước khi đưa vào sản phẩm.
 
-## Ví dụ nhanh: dữ liệu bảng, không cần GPU
+## Ví dụ nhanh trên CPU (không cần GPU, không bị "Allocation refused")
 
-Dự đoán khách hàng rời bỏ trên bộ Telco Customer Churn (dataset `scikit-learn/churn-prediction` trên Hugging Face, CC-BY-4.0, cột target `Churn`):
+Dự đoán khách hàng rời bỏ trên bộ Telco Customer Churn (file CSV công khai của IBM, khoảng 7.000 dòng, cột target `Churn`). LightGBM chạy trên runtime **CPU** của Colab nên không chờ lượt GPU:
 
 ```bash
 mkdir churn && cd churn && zgpu init
-zgpu run --gpu cpu --url hf:scikit-learn/churn-prediction --drive MyDrive/zgpu/churn \
+zgpu run --gpu cpu \
+  --url https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv \
+  --drive MyDrive/zgpu/churn \
   --prompt "Dự đoán cột Churn (khách hàng rời bỏ), tối ưu F1, 30 trials"
 zgpu status
 ```
 
-LightGBM chạy trên runtime CPU của Colab trong vài phút; model tốt nhất ở `MyDrive/zgpu/churn/best/model`.
+- zgpu tự bỏ cột `customerID` (mã định danh), đọc `TotalCharges` thành số (vài ô trống thành giá trị thiếu), chọn metric F1 theo prompt.
+- Thử trên máy dựng với 8 trial: F1 macro trên tập test khoảng 0,72, ROC AUC khoảng 0,84.
+- Model tốt nhất ở `MyDrive/zgpu/churn/best/model`, kết quả ở `MyDrive/zgpu/churn/runs/<run_id>/metrics.json`.
 
 ## Cài thẳng từ GitHub (không cần clone)
 

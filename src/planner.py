@@ -82,6 +82,24 @@ def _budget_from_prompt(prompt: str) -> dict:
     return out
 
 
+PROMPT_METRICS = [  # (pattern, classification metric, regression metric)
+    (r"\bf1\b", "f1_macro", None), (r"\b(roc[ _-]?)?auc\b", "roc_auc", None),
+    (r"\baccuracy\b|độ chính xác", "accuracy", None), (r"\blog[ _-]?loss\b", "log_loss", None),
+    (r"\brmse\b", None, "rmse"), (r"\bmae\b", None, "mae"), (r"\br2\b|r²", None, "r2"),
+    (r"\bmape\b", None, "mape"),
+]
+
+
+def metric_from_prompt(prompt: str, task_type: str) -> str | None:
+    low = prompt.lower()
+    for pattern, cls_metric, reg_metric in PROMPT_METRICS:
+        if re.search(pattern, low):
+            m = reg_metric if task_type == "regression" else cls_metric
+            if m:
+                return m
+    return None
+
+
 def heuristic_config(prompt: str, profile: dict, drive_path: str, base: dict | None = None) -> dict:
     cfg = base or load_config()
     modality = profile.get("modality", "tabular")
@@ -90,6 +108,8 @@ def heuristic_config(prompt: str, profile: dict, drive_path: str, base: dict | N
     cfg = apply_template(cfg, MODALITY_TEMPLATE[modality])
     task_type = profile.get("suggested_task_type") or cfg["task"]["type"]
     metric = profile.get("suggested_primary_metric") or cfg["task"]["primary_metric"]
+    if modality != "detection":
+        metric = metric_from_prompt(prompt, task_type) or metric
     project = slugify(drive_path.rstrip("/").split("/")[-1] or prompt)
     cfg["project"]["name"] = project
     cfg["task"].update({

@@ -70,6 +70,13 @@ def _short(v: Any, n: int = 80) -> Any:
 def profile_table(df, prompt: str = "") -> dict:
     import pandas as pd
 
+    for c in df.columns:  # numbers stored as text with a few blanks (same rule as training)
+        s = df[c]
+        if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
+            t = s.astype("string").str.strip()
+            nb = t[t.notna() & (t != "")]
+            if len(nb) and pd.to_numeric(nb, errors="coerce").notna().mean() >= 0.95:
+                df[c] = pd.to_numeric(t.replace("", pd.NA), errors="coerce")
     n = len(df)
     cols = []
     for c in df.columns:

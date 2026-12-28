@@ -75,7 +75,24 @@ def load_table(cfg: dict, data_dir: str | Path) -> pd.DataFrame:
             )
     df = pd.concat(frames, ignore_index=True)
     drop = [c for c in cfg["data"].get("drop_columns", []) if c in df.columns]
-    return df.drop(columns=drop)
+    return coerce_numeric_text(df.drop(columns=drop))
+
+
+def coerce_numeric_text(df: pd.DataFrame, min_share: float = 0.95) -> pd.DataFrame:
+    """Text columns that are really numbers with a few blanks (e.g. Telco's TotalCharges " ")
+    become numeric, blanks become NaN. Only when >= 95% of the non-blank values parse."""
+    for col in df.columns:
+        s = df[col]
+        if not (pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s)):
+            continue
+        text = s.astype("string").str.strip()
+        nonblank = text[text.notna() & (text != "")]
+        if nonblank.empty:
+            continue
+        parsed = pd.to_numeric(nonblank, errors="coerce")
+        if parsed.notna().mean() >= min_share:
+            df[col] = pd.to_numeric(text.replace("", pd.NA), errors="coerce")
+    return df
 
 
 def load_image_index(data_dir: str | Path) -> pd.DataFrame:
