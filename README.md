@@ -19,12 +19,67 @@ zgpu run --prompt "Dự đoán khách hàng rời bỏ (cột churn), ưu tiên 
 
 Yêu cầu: Python ≥ 3.10; Google Colab CLI chạy trên **Linux/macOS** với Python ≥ 3.12 (`zgpu auth` sẽ nhắc cài `pip install google-colab-cli` nếu chưa có).
 
+## Cài thẳng từ GitHub (không cần clone)
+
+Một dòng, cài cả `zgpu` và Google Colab CLI (Linux, macOS, WSL; dùng uv hoặc pipx nếu có, không thì tạo venv riêng trong `~/.local/share/zgpu`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/joshungpv/Zero-gpu-trainer/main/install.sh | bash
+```
+
+Hoặc tự cài bằng pip / uv / pipx:
+
+```bash
+pip install "git+https://github.com/joshungpv/Zero-gpu-trainer"          # hoặc
+uv tool install "git+https://github.com/joshungpv/Zero-gpu-trainer"      # hoặc pipx install ...
+pip install google-colab-cli                                              # Colab CLI (Python >= 3.12)
+```
+
+Sau đó làm việc trong một thư mục bất kỳ:
+
+```bash
+mkdir thi-nghiem-churn && cd thi-nghiem-churn
+zgpu init        # tạo config/experiment.yaml, AGENTS.md, CLAUDE.md, GEMINI.md, logs/, .gitignore
+zgpu auth
+zgpu run --prompt "..." --drive "MyDrive/datasets/churn"
+```
+
+- Template, cấu hình mặc định và bộ quy tắc agent nằm sẵn trong gói, nên không cần repo. `zgpu run` ở thư mục chưa `init` sẽ tự tạo các file này.
+- Thư mục làm việc là thư mục hiện tại (hoặc thư mục cha gần nhất có `config/experiment.yaml`, hoặc biến `ZGPU_WORKSPACE`). Template riêng đặt trong `templates/` của thư mục đó sẽ được ưu tiên.
+- `zgpu check` ở bản cài này chạy selftest có sẵn trong gói (dữ liệu giả, CPU) thay cho `tests/`.
+- Chọn nhánh hoặc tag: `curl ... | ZGPU_REF=v0.1.0 bash`, bỏ Colab CLI: `... | bash -s -- --no-colab`. Cập nhật: chạy lại đúng lệnh cài.
+- Windows: `irm https://raw.githubusercontent.com/joshungpv/Zero-gpu-trainer/main/install.ps1 | iex` cài `zgpu`, nhưng Colab CLI chỉ chạy trên Linux/macOS, nên để chạy trọn luồng hãy dùng WSL với `install.sh`.
+- Gỡ: `uv tool uninstall zero-gpu-trainer` / `pipx uninstall zero-gpu-trainer` / xoá `~/.local/share/zgpu`; xoá thông tin đăng nhập bằng `zgpu auth --logout`.
+
+## Tải dữ liệu thẳng vào Drive (`zgpu data fetch`)
+
+```bash
+zgpu data fetch --url "https://example.com/churn.zip" --drive "MyDrive/datasets/churn"
+zgpu run --prompt "Dự đoán churn" --url "https://huggingface.co/datasets/<org>/<name>"   # tải rồi chạy luôn
+```
+
+Một runtime Colab **CPU** ngắn có mount Drive tải thẳng từ link (đường truyền của Google, không qua máy bạn), giải nén an toàn, chép vào thư mục Drive, rồi luôn được tắt kể cả khi lỗi. Khi đọc Drive qua Colab, cùng runtime đó đọc luôn metadata để `zgpu run --url` không phải mở runtime thứ hai.
+
+| Link | Ghi chú |
+|---|---|
+| `https://...` file trực tiếp (zip, tar, csv, parquet...) | |
+| Google Drive `.../file/d/<id>` hoặc `.../drive/folders/<id>` | file/thư mục chia sẻ công khai, tải bằng `gdown` trên VM |
+| `https://huggingface.co/datasets/<org>/<name>` hoặc `hf:<org>/<name>` | dataset công khai |
+| `https://www.kaggle.com/datasets/<owner>/<name>` hoặc `kaggle:<owner>/<name>` | cần token: `zgpu auth --kaggle-json ~/Downloads/kaggle.json` |
+| `https://www.kaggle.com/competitions/<name>` hoặc `kaggle-comp:<name>` | cần token và đã bấm chấp nhận luật cuộc thi trên Kaggle |
+
+- Không có `--drive` thì lưu vào `MyDrive/zgpu-datasets/<tên>`. `--no-extract` giữ nguyên file nén, `--keep-archive` giữ cả file nén lẫn bản giải nén.
+- Token Kaggle lưu trong keyring hoặc `~/.zgpu/kaggle.json` (0600); chỉ được chép lên VM trong lúc tải và bị xoá ngay sau đó.
+- Giới hạn: dung lượng trống trên Drive của bạn và đĩa của runtime Colab (khoảng vài chục GB).
+
 ## Các lệnh
 
 | Lệnh | Việc |
 |---|---|
-| `zgpu auth` | Xác thực một lần: đăng nhập Colab CLI + chọn cách đọc Drive. `--check` để kiểm tra nhanh, `--logout` để xoá |
-| `zgpu run --prompt ... --drive ... [--dry-run] [--agent agy\|claude\|none] [--gpu T4]` | Luồng end-to-end. `--dry-run` chỉ sinh `spec.md` + config để bạn duyệt |
+| `zgpu init [thư mục]` | Tạo thư mục làm việc (config, AGENTS.md, logs/) khi cài không qua clone |
+| `zgpu auth` | Xác thực một lần: đăng nhập Colab CLI + chọn cách đọc Drive. `--check` để kiểm tra nhanh, `--logout` để xoá, `--kaggle-json` để lưu token Kaggle |
+| `zgpu data fetch --url ... [--drive ...]` | Tải dataset từ link thẳng vào Drive qua Colab |
+| `zgpu run --prompt ... --drive ... \| --url ... [--dry-run] [--agent agy\|claude\|none] [--gpu T4]` | Luồng end-to-end. `--dry-run` chỉ sinh `spec.md` + config để bạn duyệt |
 | `zgpu check [--strict]` | py_compile, kiểm config, kiểm auth + Colab CLI, smoke test dữ liệu giả |
 | `zgpu status` | Bảng các lần chạy tốt nhất từ `logs/experiment_history.csv` |
 | `zgpu watch` | Màn hình terminal trực tiếp: bước đang chạy, trạng thái runtime Colab, log, trial tốt nhất |
@@ -53,7 +108,7 @@ Quy tắc chung cho mọi agent nằm trong `AGENTS.md`; `CLAUDE.md` và `GEMINI
 
 ## Template, ngân sách, quy ước dữ liệu
 
-- `templates/tabular.yaml` (LightGBM, CPU), `templates/text.yaml` (TF-IDF + Logistic Regression), `templates/image.yaml` (ResNet-18 fine-tune, cần torch, GPU T4). Code huấn luyện cố định trong `src/train.py`.
+- Template có sẵn trong gói (`src/resources/templates/`): `tabular` (LightGBM, CPU), `text` (TF-IDF + Logistic Regression), `image` (ResNet-18 fine-tune, cần torch, GPU T4). Code huấn luyện cố định trong `src/train.py`. Thêm template riêng bằng file `templates/<tên>.yaml` trong thư mục làm việc.
 - Điểm dừng: `tuning.n_trials`, `tuning.timeout_minutes`, `tuning.target_score` (dừng sớm khi đạt), `colab.max_runtime_hours` (trần cứng cho cả job). Prompt như "20 trials, tối đa 2 giờ, A100" cũng được hiểu.
 - Bố cục dữ liệu trên Drive: xem [docs/DATA_CONVENTIONS.md](docs/DATA_CONVENTIONS.md). Lỗi bố cục được liệt kê trong `spec.md`.
 

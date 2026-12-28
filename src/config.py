@@ -12,10 +12,31 @@ from typing import Any
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_PATH = REPO_ROOT / "config" / "experiment.yaml"
-# Flat run state (spec.md + logs/). ZGPU_STATE_DIR lets tests keep it out of the repo.
-STATE_DIR = Path(os.environ.get("ZGPU_STATE_DIR", REPO_ROOT))
+PACKAGE_DIR = Path(__file__).resolve().parent          # the installed `zgpu` package
+RESOURCES_DIR = PACKAGE_DIR / "resources"              # templates + workspace skeleton (package data)
+DEFAULT_CONFIG_PATH = RESOURCES_DIR / "workspace" / "config" / "experiment.yaml"
+
+
+def find_workspace() -> Path:
+    """The experiment folder: $ZGPU_WORKSPACE, else the nearest folder (cwd or a parent)
+    that has config/experiment.yaml, else the current directory (`zgpu init` fills it).
+    A git clone of the repo is itself a workspace; a `pip install git+...` install
+    uses any folder you run `zgpu init` in."""
+    env = os.environ.get("ZGPU_WORKSPACE")
+    if env:
+        return Path(env).expanduser().resolve()
+    cwd = Path.cwd().resolve()
+    for d in (cwd, *cwd.parents):
+        if (d / "config" / "experiment.yaml").is_file():
+            return d
+    return cwd
+
+
+WORKSPACE = find_workspace()
+REPO_ROOT = WORKSPACE  # kept for older imports: "repo root" now means the workspace
+CONFIG_PATH = WORKSPACE / "config" / "experiment.yaml"
+# Flat run state (spec.md + logs/). ZGPU_STATE_DIR lets tests keep it out of the workspace.
+STATE_DIR = Path(os.environ.get("ZGPU_STATE_DIR", WORKSPACE))
 SPEC_PATH = STATE_DIR / "spec.md"
 LOGS_DIR = STATE_DIR / "logs"
 HISTORY_PATH = LOGS_DIR / "experiment_history.csv"
@@ -75,7 +96,10 @@ def deep_merge(base: dict, override: dict) -> dict:
 
 
 def load_config(path: str | Path | None = None) -> dict:
-    path = Path(path) if path else CONFIG_PATH
+    if path:
+        path = Path(path)
+    else:  # outside a workspace fall back to the packaged default config
+        path = CONFIG_PATH if CONFIG_PATH.exists() else DEFAULT_CONFIG_PATH
     if not path.exists():
         raise ConfigError(f"Config not found: {path}")
     with open(path, encoding="utf-8") as fh:

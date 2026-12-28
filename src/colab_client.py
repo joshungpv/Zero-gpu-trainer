@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .config import REPO_ROOT
+from .config import PACKAGE_DIR, WORKSPACE
 
 PROFILE_MARKER = "ZGPU_PROFILE_JSON="
 FOLDER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,}$")
@@ -52,7 +52,7 @@ def parse_drive_ref(ref: str) -> tuple[str, str]:
 def drive_mount_path(drive_path: str, mount: str = "/content/drive") -> str:
     """Map 'MyDrive/x', 'x' or '/content/drive/MyDrive/x' to the path on the Colab VM."""
     raw = drive_path.strip()
-    if raw.startswith("/content/") or (raw.startswith("/") and Path(raw).exists()):
+    if raw.startswith("/"):  # already a filesystem path (/content/drive/..., or local for tests)
         return raw
     raw = raw.strip("/")
     first = raw.split("/")[0]
@@ -84,28 +84,31 @@ def _python_wrapper(shell_cmd: str, timeout_s: int | None) -> str:
 
 
 def make_code_bundle(dest: Path, overrides: dict[str, Path] | None = None) -> Path:
-    """Tar the working tree (git-tracked files + generated state), without secrets or data."""
-    files: list[str] = []
-    try:
-        out = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "-co", "--exclude-standard"],
-                             capture_output=True, text=True, check=True).stdout
-        files = [f for f in out.splitlines() if f]
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        for p in REPO_ROOT.rglob("*"):
-            rel = p.relative_to(REPO_ROOT).as_posix()
-            if p.is_file() and not any(part in {".git", ".zgpu", "__pycache__", "data", ".venv"}
-                                       for part in Path(rel).parts):
-                files.append(rel)
-    blocked = re.compile(r"(^|/)(\.zgpu/|credentials\.json$|token\.json$|client_secret.*\.json$|.*\.token$|\.env$)")
-    overrides = {k: v for k, v in (overrides or {}).items() if v and Path(v).exists()}
+    """Tar the installed `zgpu` package (works for a clone or a `pip install git+...` install)
+    plus the workspace's generated config/spec. No secrets, no data, no caches."""
+    blocked = re.compile(r"(__pycache__|\.pyc$|\.zgpu|credentials\.json$|token\.json$|client_secret.*\.json$|\.token$)")
     with tarfile.open(dest, "w:gz") as tar:
-        for rel in sorted(set(files)):
-            if rel in overrides or blocked.search(rel) or not (REPO_ROOT / rel).is_file():
-                continue
-            tar.add(REPO_ROOT / rel, arcname=rel)
-        for arcname, path in overrides.items():  # generated config/spec win over tracked copies
-            tar.add(path, arcname=arcname)
+        for p in sorted(PACKAGE_DIR.rglob("*")):
+            rel = p.relative_to(PACKAGE_DIR).as_posix()
+            if p.is_file() and not blocked.search(rel):
+                tar.add(p, arcname=f"zgpu/{rel}")
+        for arcname, path in (overrides or {}).items():
+            if path and Path(path).exists():
+                tar.add(path, arcname=arcname)
     return dest
+
+
+def runtime_requirements() -> list[str]:
+    """Base dependencies of this package (no extras), for `pip install` on the VM."""
+    try:
+        from importlib.metadata import requires
+
+        reqs = [r for r in (requires("zero-gpu-trainer") or []) if "extra ==" not in r]
+        if reqs:
+            return [r.split(";")[0].strip() for r in reqs]
+    except Exception:
+        pass
+    return ["pyyaml>=6.0", "typer>=0.12", "optuna>=3.6", "pandas>=2.0", "scikit-learn>=1.3", "lightgbm>=4.0"]
 
 
 # ------------------------------------------------------------------ backends
@@ -262,15 +265,21 @@ def build_job_script(cfg: dict, run_id: str, steps: tuple[str, ...] = ("tune", "
         f"cd {q(code)}",
         f"export ZGPU_RUN_ID={q(run_id)} PYTHONUNBUFFERED=1",
     ]
-    if not os.environ.get("ZGPU_SKIP_PIP"):
-        lines.append("python -m pip install -q -e . 2>&1 | tail -n 3")
+    if cfg["colab"].get("code_sync") == "git":
+        if not os.environ.get("ZGPU_SKIP_PIP"):
+            lines.append("python -m pip install -q -e . 2>&1 | tail -n 3")
+    else:  # uploaded bundle: the package sits in ./zgpu, run it from there
+        lines.append(f"export PYTHONPATH={q(code)}${{PYTHONPATH:+:$PYTHONPATH}} ZGPU_WORKSPACE={q(code)}")
+        if not os.environ.get("ZGPU_SKIP_PIP"):
+            reqs = " ".join(q(r) for r in runtime_requirements())
+            lines.append(f"python -m pip install -q {reqs} 2>&1 | tail -n 3")
     conf = q(f"{code}/config/experiment.yaml")
-    lines.append(f"python scripts/sync_drive.py to_local --config {conf}")
+    lines.append(f"python -m zgpu.sync_drive to_local --config {conf}")
     if "tune" in steps:
         lines.append(f"python -m zgpu.cli tune --config {conf}")
     if "eval" in steps:
         lines.append(f"python -m zgpu.cli eval --config {conf} --run-id {q(run_id)}")
-    lines.append(f"python scripts/sync_drive.py to_drive --config {conf}")
+    lines.append(f"python -m zgpu.sync_drive to_drive --config {conf}")
     return "\n".join(lines)
 
 
@@ -280,8 +289,8 @@ def push_code(client: ColabClient, cfg: dict, config_path: Path | None = None,
     code = cfg["paths"].get("remote_code", "/content/zero-gpu-trainer")
     q = shlex.quote
     colab = cfg["colab"]
-    state_files = {"config/experiment.yaml": config_path or REPO_ROOT / "config" / "experiment.yaml",
-                   "spec.md": spec_path or REPO_ROOT / "spec.md"}
+    state_files = {"config/experiment.yaml": config_path or WORKSPACE / "config" / "experiment.yaml",
+                   "spec.md": spec_path or WORKSPACE / "spec.md"}
     with tempfile.TemporaryDirectory() as tmp:
         if colab.get("code_sync") == "git":
             ref = colab.get("repo_ref")
@@ -311,7 +320,7 @@ def profile_remote(client: ColabClient, drive_path: str, prompt: str) -> dict:
 
     client.mount_drive()
     remote_script = "/content/zgpu_profiler.py"
-    client.upload(REPO_ROOT / "src" / "profiler.py", remote_script)
+    client.upload(PACKAGE_DIR / "profiler.py", remote_script)
     found: list[str] = []
 
     def on_line(line: str) -> None:

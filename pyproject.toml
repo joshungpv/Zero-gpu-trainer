@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -35,6 +35,12 @@ zgpu = "zgpu.cli:main"
 [tool.setuptools]
 package-dir = { "zgpu" = "src" }
 packages = ["zgpu"]
+
+# Templates + workspace skeleton ship inside the package, so
+# `pip install git+https://github.com/joshungpv/Zero-gpu-trainer` works without a clone.
+[tool.setuptools.package-data]
+zgpu = ["resources/*.yaml", "resources/templates/*.yaml", "resources/workspace/*",
+        "resources/workspace/config/*", "resources/workspace/docs/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
