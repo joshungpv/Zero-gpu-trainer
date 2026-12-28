@@ -109,28 +109,60 @@ def colab_cli_version() -> str | None:
 
 
 def colab_token_present() -> bool:
+    # The keyring may be unreadable from here (e.g. WSL); a login verified by `zgpu auth`
+    # counts too. `zgpu auth --check --verify-remote` asks Colab for real.
     return (_secret_exists(COLAB_KEYRING_SERVICE, COLAB_KEYRING_USER)
             or COLAB_LEGACY_TOKEN.exists()
-            or bool(load_state().get("colab", {}).get("auth_mode") == "adc"))
+            or bool(load_state().get("colab", {}).get("verified_at")))
+
+
+def _colab_cmd(path: str, use_adc: bool, *args: str) -> list[str]:
+    return [path, "--auth", "adc" if use_adc else "oauth2", *args]
+
+
+def colab_login_works(path: str, use_adc: bool = False, timeout: int = 120) -> bool:
+    """Silent check. stdin is /dev/null, so a missing login fails fast instead of waiting
+    for an authorization code nobody can see."""
+    try:
+        r = subprocess.run(_colab_cmd(path, use_adc, "sessions"), text=True, capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0
 
 
 def setup_colab(echo=print, use_adc: bool = False) -> bool:
-    """Make sure the `colab` CLI is installed and logged in (opens a browser once)."""
+    """Make sure the `colab` CLI is installed and logged in.
+
+    google-colab-cli does not open a browser: it prints a Google sign-in link and waits
+    for the authorization code shown after you approve. That exchange must reach your
+    terminal, so the login runs with the terminal attached (nothing captured)."""
     path = colab_cli_path()
     if not path:
         echo("Google Colab CLI is not installed. Install it (Linux/macOS, Python >= 3.12):\n"
              "    pip install google-colab-cli      # or: uv tool install google-colab-cli\n"
              "then run `zgpu auth` again.")
         return False
-    cmd = [path, "--auth", "adc" if use_adc else "oauth2", "sessions"]
-    echo("Checking the Colab login (a browser window opens the first time)…")
-    result = subprocess.run(cmd, text=True, capture_output=True)
-    if result.returncode != 0:
-        echo("Colab CLI login failed:\n" + _redact(result.stderr or result.stdout))
-        if use_adc:
-            echo("For ADC run first:\n  gcloud auth application-default login --scopes="
+
+    if colab_login_works(path, use_adc):
+        ok = True
+        echo("Colab CLI: already logged in.")
+    elif use_adc:
+        ok = colab_login_works(path, use_adc=True)
+        if not ok:
+            echo("Colab CLI with ADC failed. Run first:\n  gcloud auth application-default login --scopes="
                  "openid,https://www.googleapis.com/auth/cloud-platform,"
                  "https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory")
+    else:
+        echo("Colab CLI login: it prints a link below (no browser window opens by itself).\n"
+             "  1. Open the link in any browser (also fine on another device).\n"
+             "  2. Sign in with your Google account and allow access.\n"
+             "  3. Copy the code Google shows and paste it here, then press Enter.\n")
+        r = subprocess.run(_colab_cmd(path, False, "sessions"))  # terminal attached: link + prompt visible
+        ok = r.returncode == 0 and colab_login_works(path)
+        if not ok:
+            echo("Colab login did not finish. Try `colab sessions` directly, then `zgpu auth` again.")
+    if not ok:
         return False
     state = load_state()
     state["colab"] = {"verified_at": _now(), "cli": path, "cli_version": colab_cli_version(),
@@ -209,10 +241,14 @@ def setup_drive_api(client_secret: str | None, echo=print) -> bool:
              "Download the JSON and run: zgpu auth --drive-backend api --client-secret <file.json>")
         return False
     flow = InstalledAppFlow.from_client_secrets_file(str(secret_path), DRIVE_SCOPES)
+    echo("Drive login: a browser should open. If it does not (SSH, WSL without a browser),\n"
+         "open the link printed below in a browser on this same machine.")
     try:
-        creds = flow.run_local_server(port=0, open_browser=True)
-    except Exception:
-        creds = flow.run_console() if hasattr(flow, "run_console") else None
+        creds = flow.run_local_server(port=0, open_browser=True,
+                                      authorization_prompt_message="Open this link to sign in: {url}")
+    except Exception as exc:  # noqa: BLE001
+        echo(f"Drive login failed: {_redact(str(exc))}")
+        creds = None
     if creds is None:
         echo("Drive login was not completed.")
         return False
@@ -320,10 +356,8 @@ def check(verify_remote: bool = False) -> dict[str, Any]:
         "verified_at": state.get("colab", {}).get("verified_at"),
     }
     if verify_remote and cli:
-        mode = "adc" if state.get("colab", {}).get("auth_mode") == "adc" else "oauth2"
-        cmd = [cli, "--auth", mode, "sessions"]
-        r = subprocess.run(cmd, text=True, capture_output=True, timeout=120)
-        report["colab"]["remote_ok"] = r.returncode == 0
+        report["colab"]["remote_ok"] = colab_login_works(
+            cli, state.get("colab", {}).get("auth_mode") == "adc")
     drive = state.get("drive", {})
     backend = drive.get("backend")
     d: dict[str, Any] = {"backend": backend, "verified_at": drive.get("verified_at")}
