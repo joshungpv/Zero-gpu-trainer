@@ -1,0 +1,30 @@
+# Template: object detection with Ultralytics YOLO (license: AGPL-3.0 — check it, or
+# Ultralytics' commercial license, before shipping a product built on it).
+# Drive layout: VisDrone, COCO, Pascal VOC or YOLO folders (see docs/DATA_CONVENTIONS.md).
+# Fixed converters turn it into YOLO format on Colab; the agent only sets data.format.
+description: Object detection with YOLO (Ultralytics, AGPL-3.0); converters for VisDrone, COCO, VOC, YOLO
+task:
+  modality: detection
+  type: object_detection
+  target: null
+  primary_metric: map50_95
+  direction: maximize
+data:
+  format: null            # visdrone | coco | voc | yolo (detected from the folder)
+model:
+  template: detection
+  family: yolo
+  params:
+    weights: yolo11n.pt   # yolo11s.pt / yolo11m.pt are stronger but slower
+training:
+  max_epochs: 30
+  patience: 10
+  imgsz: 640
+  batch_size: 16
+  fraction: 1.0           # e.g. 0.25 to tune on a quarter of the train images
+tuning:
+  n_trials: 3             # each trial is a full YOLO training run
+  timeout_minutes: 330
+colab:
+  gpu: T4
+  max_runtime_hours: 6

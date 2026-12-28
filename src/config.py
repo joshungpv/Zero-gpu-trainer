@@ -42,11 +42,13 @@ LOGS_DIR = STATE_DIR / "logs"
 HISTORY_PATH = LOGS_DIR / "experiment_history.csv"
 RUN_STATE_PATH = LOGS_DIR / "run_state.json"
 
-TASK_TYPES = {"classification", "regression", "text_classification", "image_classification"}
-MODALITIES = {"tabular", "text", "image"}
+TASK_TYPES = {"classification", "regression", "text_classification", "image_classification",
+              "object_detection"}
+MODALITIES = {"tabular", "text", "image", "detection"}
 MODEL_FAMILIES = {
-    "lightgbm", "random_forest", "logistic_regression", "ridge", "tfidf_logreg", "resnet18",
+    "lightgbm", "random_forest", "logistic_regression", "ridge", "tfidf_logreg", "resnet18", "yolo",
 }
+DET_FORMATS = {"visdrone", "coco", "voc", "yolo"}
 GPUS = {None, "T4", "L4", "A100", "H100", "G4"}
 AGENTS = {"agy", "claude", "none"}
 
@@ -59,7 +61,7 @@ DEFAULTS: dict[str, Any] = {
         "type": "classification", "modality": "tabular", "target": None,
         "text_column": None, "primary_metric": "f1_macro", "direction": "maximize",
     },
-    "data": {"drive_path": None, "files": [], "drop_columns": []},
+    "data": {"drive_path": None, "files": [], "drop_columns": [], "format": None},
     "split": {"test_size": 0.2, "val_size": 0.1, "stratify": True, "group_column": None},
     "model": {"template": "tabular", "family": "lightgbm", "params": {}},
     "training": {"early_stopping_rounds": 50, "max_epochs": 20, "patience": 3, "batch_size": 64},
@@ -74,6 +76,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "colab": {
         "backend": "colab_cli", "session": "zgpu", "gpu": "T4", "max_runtime_hours": 3,
+        "gpu_fallbacks": [], "alloc_retries": 2, "alloc_retry_seconds": 60,
         "code_sync": "upload", "repo_url": None, "repo_ref": None,
     },
     "drive": {"backend": "auto"},
@@ -143,8 +146,16 @@ def validate_config(cfg: dict) -> list[str]:
     elif metric_direction(metric) != task.get("direction"):
         errors.append(f"task.direction should be {metric_direction(metric)} for {metric}")
     regression = task.get("type") == "regression"
-    if metric in METRICS and METRICS[metric]["kind"] != ("regression" if regression else "classification"):
+    kind = {"regression": "regression", "object_detection": "detection"}.get(task.get("type"), "classification")
+    if metric in METRICS and METRICS[metric]["kind"] != kind:
         errors.append(f"metric {metric} does not fit task.type {task.get('type')}")
+    detection = task.get("type") == "object_detection"
+    if detection != (task.get("modality") == "detection"):
+        errors.append("task.type object_detection goes with task.modality detection")
+    if detection != (model.get("family") == "yolo"):
+        errors.append("model.family yolo is for object_detection (and object_detection needs yolo)")
+    if detection and cfg.get("data", {}).get("format") not in DET_FORMATS:
+        errors.append(f"data.format must be one of {sorted(DET_FORMATS)} for object detection")
 
     if model.get("family") not in MODEL_FAMILIES:
         errors.append(f"model.family must be one of {sorted(MODEL_FAMILIES)}")
@@ -169,6 +180,9 @@ def validate_config(cfg: dict) -> list[str]:
         errors.append("colab.backend must be colab_cli or local")
     if colab.get("gpu") not in GPUS:
         errors.append(f"colab.gpu must be one of {sorted(g for g in GPUS if g)} or null")
+    for g in colab.get("gpu_fallbacks") or []:
+        if g not in GPUS:
+            errors.append(f"colab.gpu_fallbacks: unknown accelerator {g}")
     if colab.get("code_sync") not in {"upload", "git"}:
         errors.append("colab.code_sync must be upload or git")
     if colab.get("code_sync") == "git" and not colab.get("repo_url"):

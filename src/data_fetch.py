@@ -58,6 +58,7 @@ def default_target(url: str) -> str:
     kind, ref = classify_url(url)
     base = ref.split(":")[-1].rstrip("/").split("/")[-1].split("?")[0]
     base = re.sub(r"\.(zip|tar|tgz|gz|bz2|xz|csv|parquet)$", "", base, flags=re.I)
+    base = re.sub(r"[-_](train|val|valid|test|test-dev|test-challenge|dev)$", "", base, flags=re.I)
     slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", base).strip("-") or "dataset"
     return f"MyDrive/zgpu-datasets/{slug}"
 

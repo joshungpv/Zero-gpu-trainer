@@ -89,7 +89,7 @@ def profile_table(df, prompt: str = "") -> dict:
     task_type, metric = suggest_task(df, target, text_col)
     id_like = [ci["name"] for ci in cols
                if ci["name"] != target and n > 20 and ci["n_unique"] >= 0.98 * n
-               and (re.search(r"(^|_)id$|^id_|uuid|^index$", ci["name"].lower())
+               and (re.search(r"id$|^id_|uuid|^index$", ci["name"].lower())
                     or str(df[ci["name"]].dtype).startswith("int"))]
     return {
         "n_rows_sampled": n,
@@ -169,6 +169,42 @@ def _summarise_listing(entries: list[tuple[str, int]]) -> dict:
             "modality": modality}
 
 
+def detect_detection_format(names: list[str]) -> str | None:
+    """Object detection layouts, from relative file paths only (works for zip listings too)."""
+    low = [n.replace("\\", "/") for n in names]
+    has = lambda pred: any(pred(n) for n in low)  # noqa: E731
+    if has(lambda n: "visdrone" in n.lower() and "/annotations/" in n and n.endswith(".txt")):
+        return "visdrone"
+    if has(lambda n: "Annotations/" in n and n.endswith(".xml")) and has(lambda n: "JPEGImages/" in n):
+        return "voc"
+    if (has(lambda n: n.endswith("data.yaml")) or has(lambda n: "labels/" in n and n.endswith(".txt"))) \
+            and has(lambda n: "images/" in n and _ext(n) in IMAGE_EXTS):
+        return "yolo"
+    if has(lambda n: n.endswith(".json") and ("instances" in n.split("/")[-1] or "annotations/" in n)) \
+            and has(lambda n: _ext(n) in IMAGE_EXTS):
+        return "coco"
+    if has(lambda n: "/annotations/" in n and n.endswith(".txt")) and has(lambda n: "/images/" in n):
+        return "visdrone"  # VisDrone-style layout without the name
+    return None
+
+
+def _detection_splits(names: list[str]) -> dict[str, int]:
+    counts: Counter = Counter()
+    for n in names:
+        if _ext(n) not in IMAGE_EXTS:
+            continue
+        split = "unsplit"
+        for part in n.lower().split("/")[:-1]:
+            if "test" in part:
+                split = "test"
+            elif re.search(r"(^|[^a-z])val|valid", part):
+                split = "val"
+            elif "train" in part:
+                split = "train"
+        counts[split] += 1
+    return dict(counts)
+
+
 def _image_classes(paths: list[str]) -> dict[str, int]:
     return dict(Counter(Path(p).parent.name for p in paths if _ext(p) in IMAGE_EXTS).most_common(50))
 
@@ -180,10 +216,22 @@ def profile_local(root: str | Path, prompt: str = "") -> dict:
         raise FileNotFoundError(f"Folder not found: {root}")
     entries: list[tuple[str, int]] = []
     truncated = False
-    files = [root] if root.is_file() else root.rglob("*")
-    for p in files:
-        if p.is_file() and not p.name.startswith("."):
-            entries.append((str(p.relative_to(root) if root.is_dir() else p.name), p.stat().st_size))
+    if root.is_file():
+        entries.append((root.name, root.stat().st_size))
+    else:
+        # Sample every folder (not just the first N files found) so big datasets such as
+        # VisDrone (images/ + annotations/ per split) are recognised; names only, no reading.
+        import os
+
+        per_dir = max(50, MAX_LISTED_FILES // 50)
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            names = sorted(f for f in filenames if not f.startswith("."))
+            if len(names) > per_dir:
+                truncated = True
+            for f in names[:per_dir]:
+                p = Path(dirpath) / f
+                entries.append((str(p.relative_to(root)), p.stat().st_size))
             if len(entries) >= MAX_LISTED_FILES:
                 truncated = True
                 break
@@ -204,6 +252,18 @@ def profile_local(root: str | Path, prompt: str = "") -> dict:
         prof["archive_contents"] = _summarise_listing(inner)
         if prof["modality"] in {"archive", "unknown"}:
             prof["modality"] = prof["archive_contents"]["modality"]
+
+    all_names = [n for n, _ in entries] + [n for n, _ in inner]
+    det = detect_detection_format(all_names)
+    if det:
+        prof.update(modality="detection", detection_format=det,
+                    detection_splits=_detection_splits(all_names),
+                    suggested_task_type="object_detection", suggested_primary_metric="map50_95",
+                    suggested_target=None)
+        if det == "visdrone":
+            prof["detection_classes"] = ["pedestrian", "people", "bicycle", "car", "van", "truck",
+                                         "tricycle", "awning-tricycle", "bus", "motor"]
+        return prof
 
     if prof["modality"] == "image":
         names = [n for n, _ in entries] or [n for n, _ in inner]
@@ -251,6 +311,13 @@ def profile_drive_api(service, folder_id: str, prompt: str = "", max_bytes: int 
             if not token:
                 break
     prof: dict[str, Any] = {"source": f"drive:{folder_id}", **_summarise_listing(entries)}
+    det = detect_detection_format([n for n, _ in entries])
+    if det:
+        prof.update(modality="detection", detection_format=det,
+                    detection_splits=_detection_splits([n for n, _ in entries]),
+                    suggested_task_type="object_detection", suggested_primary_metric="map50_95",
+                    suggested_target=None)
+        return prof
     if prof["modality"] == "image":
         prof["image_classes"] = _image_classes([n for n, _ in entries])
         prof.update(suggested_task_type="image_classification", suggested_primary_metric="accuracy",

@@ -111,6 +111,23 @@ def runtime_requirements() -> list[str]:
     return ["pyyaml>=6.0", "typer>=0.12", "optuna>=3.6", "pandas>=2.0", "scikit-learn>=1.3", "lightgbm>=4.0"]
 
 
+def is_allocation_refusal(text: str) -> bool:
+    low = text.lower()
+    return any(k in low for k in ("allocation refused", "precondition failed", "capacity",
+                                  "usage limit", "too many active sessions", "quota"))
+
+
+def allocation_hint(tried: list, last: str) -> str:
+    names = ", ".join(g or "CPU" for g in tried)
+    return (f"Colab refused a runtime ({names}). {last.splitlines()[-1] if last else ''}\n"
+            "What usually helps:\n"
+            "  1. `zgpu colab status` (or `colab sessions`): stop leftovers with `colab stop -s <name>`.\n"
+            "  2. Wait a while: free-tier GPU time has a usage limit that resets over time.\n"
+            "  3. Try another accelerator: `zgpu run ... --gpu L4` (Colab Pro), or `--gpu cpu` for tabular/text,\n"
+            "     or list fallbacks in config: colab.gpu_fallbacks: [L4].\n"
+            "Nothing ran on Colab; re-run the same command when a runtime is available.")
+
+
 # ------------------------------------------------------------------ backends
 class ColabClient:
     """Common interface. All methods raise ColabError on failure."""
@@ -157,12 +174,36 @@ class ColabCliClient(ColabClient):
     def exists(self) -> bool:
         return self._run(["status", "-s", self.session], check=False).returncode == 0
 
+    # Set by make_client from config: other accelerators to try, and bounded retries.
+    gpu_fallbacks: list = []
+    alloc_retries: int = 2
+    alloc_retry_seconds: float = 60.0
+
     def ensure_session(self) -> None:
         if self.exists():
             return
-        args = ["new", "-s", self.session] + (["--gpu", self.gpu] if self.gpu else [])
-        print(f"[colab] creating runtime '{self.session}' ({self.gpu or 'CPU'})…", flush=True)
-        self._run(args, capture=False)
+        candidates = [self.gpu] + [g for g in self.gpu_fallbacks if g != self.gpu]
+        last = ""
+        for gpu in candidates:
+            for attempt in range(self.alloc_retries + 1):
+                print(f"[colab] creating runtime '{self.session}' ({gpu or 'CPU'})"
+                      + (f", retry {attempt}/{self.alloc_retries}" if attempt else "") + "…", flush=True)
+                r = self._run(["new", "-s", self.session] + (["--gpu", gpu] if gpu else []),
+                              check=False, timeout=900)
+                text = ((r.stdout or "") + (r.stderr or "")).strip()
+                if text:
+                    print(text, flush=True)
+                if r.returncode == 0:
+                    self.gpu = gpu
+                    return
+                last = text
+                if not is_allocation_refusal(text):
+                    raise ColabError(f"`colab new` failed (exit {r.returncode}). {text[-800:]}")
+                if attempt < self.alloc_retries:
+                    wait = self.alloc_retry_seconds * (attempt + 1)
+                    print(f"[colab] no {gpu or 'CPU'} runtime available right now; waiting {wait:.0f}s", flush=True)
+                    time.sleep(wait)
+        raise ColabError(allocation_hint(candidates, last))
 
     def status(self) -> str:
         r = self._run(["status", "-s", self.session], check=False)
@@ -259,7 +300,12 @@ def make_client(cfg: dict, session: str | None = None, gpu: str | None | bool = 
     from .auth import load_state
 
     use_adc = load_state().get("colab", {}).get("auth_mode") == "adc"
-    return ColabCliClient(name, the_gpu, use_adc=use_adc)
+    client = ColabCliClient(name, the_gpu, use_adc=use_adc)
+    if gpu is True:  # fallbacks only for the GPU runtime, not the short CPU helper runtimes
+        client.gpu_fallbacks = [g for g in (colab.get("gpu_fallbacks") or [])]
+    client.alloc_retries = int(colab.get("alloc_retries", 2))
+    client.alloc_retry_seconds = float(colab.get("alloc_retry_seconds", 60))
+    return client
 
 
 # ------------------------------------------------------------------ remote job
@@ -273,11 +319,13 @@ def build_job_script(cfg: dict, run_id: str, steps: tuple[str, ...] = ("tune", "
     ]
     if cfg["colab"].get("code_sync") == "git":
         if not os.environ.get("ZGPU_SKIP_PIP"):
-            lines.append("python -m pip install -q -e . 2>&1 | tail -n 3")
+            spec = ".[detection]" if cfg["model"].get("family") == "yolo" else "."
+            lines.append(f"python -m pip install -q -e {q(spec)} 2>&1 | tail -n 3")
     else:  # uploaded bundle: the package sits in ./zgpu, run it from there
         lines.append(f"export PYTHONPATH={q(code)}${{PYTHONPATH:+:$PYTHONPATH}} ZGPU_WORKSPACE={q(code)}")
         if not os.environ.get("ZGPU_SKIP_PIP"):
-            reqs = " ".join(q(r) for r in runtime_requirements())
+            extra = ["ultralytics>=8.3"] if cfg["model"].get("family") == "yolo" else []
+            reqs = " ".join(q(r) for r in runtime_requirements() + extra)
             lines.append(f"python -m pip install -q {reqs} 2>&1 | tail -n 3")
     conf = q(f"{code}/config/experiment.yaml")
     lines.append(f"python -m zgpu.sync_drive to_local --config {conf}")

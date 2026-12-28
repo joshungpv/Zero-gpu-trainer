@@ -47,6 +47,12 @@ DEFAULT_SPACES: dict[str, dict[str, dict[str, Any]]] = {
         "ngram_max": {"type": "int", "low": 1, "high": 2},
         "min_df": {"type": "int", "low": 1, "high": 5},
     },
+    "yolo": {
+        "lr0": {"type": "float", "low": 1e-4, "high": 2e-2, "log": True},
+        "weight_decay": {"type": "float", "low": 1e-5, "high": 1e-3, "log": True},
+        "mosaic": {"type": "float", "low": 0.5, "high": 1.0},
+        "cos_lr": {"type": "categorical", "choices": [True, False]},
+    },
     "resnet18": {
         "lr": {"type": "float", "low": 1e-4, "high": 3e-3, "log": True},
         "weight_decay": {"type": "float", "low": 1e-6, "high": 1e-2, "log": True},
@@ -340,6 +346,10 @@ def load_model(path: Path):
     meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
     if meta["kind"] == "sklearn":
         return joblib.load(path / "model.joblib")
+    if meta["kind"] == "yolo":
+        from .detection import YoloModel
+
+        return YoloModel(path / "best.pt", meta.get("classes", []))
     import torch
 
     state = torch.load(path / "model.pt", map_location="cpu")

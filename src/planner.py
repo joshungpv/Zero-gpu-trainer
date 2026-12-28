@@ -16,6 +16,10 @@ from .evaluate import metric_direction
 from .templates import MODALITY_TEMPLATE, apply_template, describe_templates
 
 MIN_ROWS = 50
+
+
+class PlanError(RuntimeError):
+    """The data does not match any template: stop before anything runs on Colab."""
 MIN_PER_CLASS = 5
 
 
@@ -38,6 +42,12 @@ def check_conventions(profile: dict) -> list[str]:
         if len(profile.get("table_files", [])) > 1:
             issues.append("Several table files found; set data.files if they are not parts of one table "
                           "(they must share the same columns).")
+    if modality == "detection":
+        if not profile.get("detection_format"):
+            issues.append("Detection format not recognised; set data.format (visdrone, coco, voc, yolo).")
+        splits = profile.get("detection_splits", {})
+        if splits and "test" not in splits:
+            issues.append("No test split shipped: a seeded hold-out test split is carved from train.")
     if modality == "image":
         classes = profile.get("image_classes", {})
         if len(classes) < 2:
@@ -60,6 +70,12 @@ def _budget_from_prompt(prompt: str) -> dict:
         out.setdefault("colab", {})["max_runtime_hours"] = float(m.group(1).replace(",", "."))
     if re.search(r"\b(cpu|không cần gpu|no gpu)\b", low):
         out.setdefault("colab", {})["gpu"] = None
+    m = re.search(r"(\d+)\s*epochs?", low)
+    if m:
+        out.setdefault("training", {})["max_epochs"] = int(m.group(1))
+    m = re.search(r"\b(yolo(?:v?\d+)[nsmlx])\b", low)
+    if m:
+        out.setdefault("model", {}).setdefault("params", {})["weights"] = m.group(1) + ".pt"
     m = re.search(r"\b(a100|l4|t4|h100|g4)\b", low)
     if m:
         out.setdefault("colab", {})["gpu"] = m.group(1).upper()
@@ -84,6 +100,9 @@ def heuristic_config(prompt: str, profile: dict, drive_path: str, base: dict | N
     })
     if modality == "tabular" and task_type == "regression":
         cfg["model"]["family"] = "lightgbm"
+    if modality == "detection":
+        cfg["task"]["target"] = None
+        cfg["data"]["format"] = profile.get("detection_format")
     cfg["data"]["drive_path"] = drive_path
     cfg["data"]["drop_columns"] = list(profile.get("suggested_drop_columns") or [])
     sampled = profile.get("sampled_file")
@@ -117,15 +136,26 @@ def render_spec(cfg: dict, profile: dict, prompt: str, planner: str, notes: list
     ]
     if profile.get("image_classes"):
         lines.append(f"- Lớp ảnh: {json.dumps(profile['image_classes'], ensure_ascii=False)}")
+    if profile.get("detection_format"):
+        lines.append(f"- Phát hiện vật thể, định dạng `{profile['detection_format']}`, ảnh theo split (mẫu): "
+                     f"{json.dumps(profile.get('detection_splits', {}), ensure_ascii=False)}")
+        if profile.get("detection_classes"):
+            lines.append(f"- Lớp: {', '.join(profile['detection_classes'])}")
+        lines.append("- Model: Ultralytics YOLO, giấy phép AGPL-3.0")
     lines += [
         "",
         "## Kế hoạch",
         "",
-        f"- Bài toán: **{t['type']}**, target: `{t.get('target')}`"
+        f"- Bài toán: **{t['type']}**"
+        + (f", target: `{t.get('target')}`" if t.get("target") else "")
+        + (f", định dạng dữ liệu: `{cfg['data'].get('format')}`" if cfg["data"].get("format") else "")
         + (f", cột văn bản: `{t['text_column']}`" if t.get("text_column") else ""),
         f"- Metric chính: **{t['primary_metric']}** ({t['direction']})",
         f"- Template: `{cfg['model'].get('template')}`, model family: `{cfg['model']['family']}`",
         f"- Bỏ cột: {cfg['data']['drop_columns'] or 'không'}",
+        f"- Huấn luyện: {cfg['training'].get('max_epochs')} epoch, imgsz {cfg['training'].get('imgsz', '-')}, "
+        f"weights `{(cfg['model'].get('params') or {}).get('weights', '-')}`"
+        if t["type"] == "object_detection" else "- Huấn luyện: theo template",
         "- Giả thuyết: model của template này, tinh chỉnh bằng Optuna trên tập val, "
         "sẽ vượt baseline mặc định; điểm cuối chỉ đo một lần trên tập test giữ riêng.",
         "",
@@ -159,6 +189,13 @@ def make_plan(prompt: str, profile: dict, drive_path: str, agent_order: list[str
 
     from .agent_runner import plan_with_agents, sanitize_overrides
 
+    modality = profile.get("modality")
+    if modality not in MODALITY_TEMPLATE:
+        raise PlanError(
+            f"Could not match the data in {drive_path} to a template (found: {modality}; "
+            f"extensions: {profile.get('extensions')}). Templates: tabular/text tables, image class folders, "
+            "object detection (VisDrone, COCO, VOC, YOLO). See docs/DATA_CONVENTIONS.md, or set "
+            "task/model in config and run again.")
     base = heuristic_config(prompt, profile, drive_path, copy.deepcopy(base_cfg) if base_cfg else None)
     notes = check_conventions(profile)
     notes.append(f"Templates có sẵn: {json.dumps(describe_templates(), ensure_ascii=False)}")
@@ -172,6 +209,9 @@ def make_plan(prompt: str, profile: dict, drive_path: str, agent_order: list[str
         candidate = apply_template(base, tmpl) if tmpl and tmpl != base["model"].get("template") else base
         candidate = deep_merge(candidate, overrides)
         errors = validate_config(candidate)
+        if candidate["task"]["modality"] != base["task"]["modality"]:
+            errors.append(f"agent changed the data type to {candidate['task']['modality']}, but the profile "
+                          f"shows {base['task']['modality']}")
         if errors:
             notes.append(f"Plan của {agent} không hợp lệ ({'; '.join(errors)}), dùng plan heuristic.")
         else:

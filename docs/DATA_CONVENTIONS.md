@@ -23,8 +23,25 @@ then checks it against these conventions. Problems are listed in `spec.md`.
 - At least 2 classes and 5 images per class.
 - A `.zip` / `.tar(.gz)` of that layout is fine: it is extracted on the Colab VM
   (safely, no paths outside the target folder).
-- Object detection is not a template yet. If one is added with Ultralytics YOLO,
-  note that Ultralytics is AGPL-3.0.
+
+## Object detection (template `detection`, Ultralytics YOLO)
+Ultralytics is licensed **AGPL-3.0**: check its terms (or Ultralytics' commercial
+license) before shipping a product or service built on it.
+
+| `data.format` | Layout zgpu recognises |
+|---|---|
+| `visdrone` | `VisDrone2019-DET-<split>/images/*.jpg` + `annotations/*.txt` (`x,y,w,h,score,class,trunc,occl`; score 0 and class 0/11 are skipped; classes 1–10 → pedestrian … motor) |
+| `coco` | COCO json (`instances_*.json` or any json with `images`/`annotations`/`categories`) + the image files anywhere in the folder |
+| `voc` | `Annotations/*.xml` + `JPEGImages/`, optional `ImageSets/Main/{train,val,test}.txt`; `difficult` objects skipped |
+| `yolo` | `images/<split>/` + `labels/<split>/*.txt`, optional `data.yaml` with class names |
+
+- Splits: a split the dataset ships is used as is (folder or file names containing
+  `train`, `val`, `test`, e.g. VisDrone `test-dev` becomes the hold-out test set).
+  Missing splits are carved from train with the seed (LOCKED, fingerprinted).
+- Several downloads in one folder are fine (e.g. the three VisDrone zips, extracted or not);
+  images with the same file name are kept once.
+- Conversion runs on Colab (`/content/zgpu_work/yolo_data`, images symlinked, labels in YOLO txt).
+- Metrics: `map50_95` (primary), `map50`, precision, recall.
 
 ## Where results go
 Everything is written under `paths.drive_root` (default `MyDrive/zgpu/<project>`):

@@ -76,15 +76,30 @@ def run_tuning(cfg: dict, data_dir: str | None = None, n_trials: int | None = No
     remaining = max(0, target - done)
     print(f"[tune] study '{name}': {done} done, {remaining} to go (target {target})")
 
-    splits = load_splits(cfg, data_dir)
     space = search_space(cfg)
     work_models = work / "trial_models"
+    if cfg["task"]["modality"] == "detection":
+        from .detection import detection_trial, prepare_detection
+        from .train import params_key
+
+        prep = prepare_detection(cfg, data_dir)
+        fingerprint = prep.fingerprint
+
+        def train_trial(params: dict):
+            # keyed by params, so a trial re-queued after a disconnect resumes its own weights
+            return detection_trial(cfg, params, prep, f"t_{params_key(params)}")
+    else:
+        splits = load_splits(cfg, data_dir)
+        fingerprint = splits.fingerprint
+
+        def train_trial(params: dict):
+            return fit(splits, cfg, params)
 
     def objective(trial: optuna.Trial) -> float:
         params = suggest_params(trial, space)
-        model, val = fit(splits, cfg, params)
+        model, val = train_trial(params)
         save_model(model, work_models / f"trial_{trial.number}")
-        trial.set_user_attr("split_fingerprint", splits.fingerprint)
+        trial.set_user_attr("split_fingerprint", fingerprint)
         return val
 
     def after_trial(study: optuna.Study, trial: optuna.trial.FrozenTrial) -> None:
@@ -103,7 +118,7 @@ def run_tuning(cfg: dict, data_dir: str | None = None, n_trials: int | None = No
                     shutil.rmtree(tmp)
                 shutil.copytree(src, tmp / "model")
                 info = {"number": best.number, "value": best.value, "params": best.params,
-                        "split_fingerprint": splits.fingerprint,
+                        "split_fingerprint": fingerprint,
                         "n_trials": len(study.trials), "updated_at": time.time()}
                 (tmp / "best_trial.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
                 if best_dir.exists():

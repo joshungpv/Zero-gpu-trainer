@@ -328,6 +328,257 @@ def test_colab_client_helpers():
         assert not any("__pycache__" in n or "token.json" in n for n in names)
 
 
+# ------------------------------------------------------------------ object detection (YOLO)
+FAKE_ULTRALYTICS = """
+from pathlib import Path
+from types import SimpleNamespace
+
+
+class YOLO:
+    calls = []
+
+    def __init__(self, weights):
+        self.weights = str(weights)
+
+    def train(self, data=None, project=None, name=None, resume=False, **kw):
+        d = Path(self.weights).parent.parent if resume else Path(project) / name
+        (d / "weights").mkdir(parents=True, exist_ok=True)
+        for f in ("last.pt", "best.pt"):
+            (d / "weights" / f).write_text("fake weights")
+        YOLO.calls.append(("train", resume, kw.get("lr0"), kw.get("epochs")))
+
+    def val(self, data=None, split="val", **kw):
+        assert Path(data).exists(), data
+        labels = Path(data).parent / "labels" / split
+        assert any(labels.glob("*.txt")), f"no labels for split {split}"
+        return SimpleNamespace(box=SimpleNamespace(map=0.31, map50=0.52, mp=0.6, mr=0.45))
+"""
+
+
+def _fake_ultralytics(tmp: Path) -> Path:
+    pkg = tmp / "fakepkgs" / "ultralytics"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(FAKE_ULTRALYTICS)
+    return pkg.parent
+
+
+def make_visdrone(root: Path, splits=("train", "val", "test-dev"), n: int = 6) -> Path:
+    from PIL import Image
+
+    for sp in splits:
+        d = root / f"VisDrone2019-DET-{sp}"
+        (d / "images").mkdir(parents=True)
+        (d / "annotations").mkdir(parents=True)
+        for i in range(n):
+            Image.new("RGB", (200, 100), (i * 20, 80, 80)).save(d / "images" / f"{sp}_{i:04d}.jpg")
+            (d / "annotations" / f"{sp}_{i:04d}.txt").write_text(
+                "10,20,40,30,1,4,0,0\n"      # car -> class 3
+                "0,0,5,5,0,0,0,0\n"          # ignored region (score 0)
+                "150,60,80,60,1,1,0,1\n"     # pedestrian -> class 0, clipped at the border
+                "5,5,10,10,1,11,0,0\n")      # "others" -> dropped
+    return root
+
+
+def test_detection_converters_visdrone_coco_voc_yolo():
+    from PIL import Image
+
+    from src.detection import detect_format, prepare_detection
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cfg = tmp_cfg(tmp, data={"format": None})
+        # VisDrone with shipped train/val/test-dev
+        vd = make_visdrone(tmp / "vd")
+        assert detect_format(vd) == "visdrone"
+        prep = prepare_detection(cfg, vd, tmp / "out_vd")
+        assert prep.counts == {"train": 6, "val": 6, "test": 6} and prep.names[3] == "car"
+        lab = (tmp / "out_vd" / "labels" / "test" / "test-dev_0000.txt").read_text().splitlines()
+        assert lab[0].startswith("3 0.150000 0.350000 0.200000 0.300000") and len(lab) == 2
+        assert lab[1].split()[0] == "0" and float(lab[1].split()[3]) == 0.25  # clipped to the image
+        again = prepare_detection(cfg, vd, tmp / "out_vd2")
+        assert again.fingerprint == prep.fingerprint
+
+        # COCO, one json (no shipped splits) -> seeded train/val/test
+        co = tmp / "coco"
+        (co / "images").mkdir(parents=True)
+        (co / "annotations").mkdir()
+        images, anns = [], []
+        for i in range(20):
+            Image.new("RGB", (100, 100)).save(co / "images" / f"{i}.jpg")
+            images.append({"id": i, "file_name": f"{i}.jpg", "width": 100, "height": 100})
+            anns.append({"id": i, "image_id": i, "category_id": 7 if i % 2 else 3, "bbox": [10, 10, 20, 40]})
+        (co / "annotations" / "instances_all.json").write_text(json.dumps(
+            {"images": images, "annotations": anns, "categories": [{"id": 3, "name": "car"}, {"id": 7, "name": "dog"}]}))
+        assert detect_format(co) == "coco"
+        prep = prepare_detection(cfg, co, tmp / "out_coco")
+        assert sum(prep.counts.values()) == 20 and prep.counts["test"] == 4 and prep.names == ["car", "dog"]
+
+        # Pascal VOC with ImageSets
+        voc = tmp / "voc"
+        for sub in ("Annotations", "JPEGImages", "ImageSets/Main"):
+            (voc / sub).mkdir(parents=True)
+        for i in range(10):
+            Image.new("RGB", (50, 50)).save(voc / "JPEGImages" / f"im{i}.jpg")
+            (voc / "Annotations" / f"im{i}.xml").write_text(
+                f"<annotation><size><width>50</width><height>50</height></size><object><name>"
+                f"{'cat' if i % 2 else 'bird'}</name><difficult>0</difficult><bndbox><xmin>5</xmin><ymin>5</ymin>"
+                f"<xmax>25</xmax><ymax>45</ymax></bndbox></object></annotation>")
+        (voc / "ImageSets/Main/train.txt").write_text("\n".join(f"im{i}" for i in range(6)))
+        (voc / "ImageSets/Main/val.txt").write_text("im6\nim7")
+        (voc / "ImageSets/Main/test.txt").write_text("im8\nim9")
+        assert detect_format(voc) == "voc"
+        prep = prepare_detection(cfg, voc, tmp / "out_voc")
+        assert prep.counts == {"train": 6, "val": 2, "test": 2} and prep.names == ["bird", "cat"]
+
+        # YOLO folders
+        yo = tmp / "yolo"
+        for sp in ("train", "val"):
+            (yo / "images" / sp).mkdir(parents=True)
+            (yo / "labels" / sp).mkdir(parents=True)
+            for i in range(5):
+                Image.new("RGB", (32, 32)).save(yo / "images" / sp / f"{sp}{i}.png")
+                (yo / "labels" / sp / f"{sp}{i}.txt").write_text("1 0.5 0.5 0.2 0.2")
+        assert detect_format(yo) == "yolo"
+        prep = prepare_detection(cfg, yo, tmp / "out_yolo")
+        assert prep.counts["test"] >= 1 and prep.counts["val"] == 5 and len(prep.names) == 2
+
+
+def test_profiler_and_planner_detect_visdrone():
+    with tempfile.TemporaryDirectory() as d:
+        vd = make_visdrone(Path(d) / "visdrone")
+        prof = profiler.profile_local(vd, "huấn luyện YOLO trên ảnh drone")
+        assert prof["modality"] == "detection" and prof["detection_format"] == "visdrone"
+        assert set(prof["detection_splits"]) == {"train", "val", "test"}
+        cfg, spec, _ = planner.make_plan("YOLO drone, yolo11s, 50 epochs", prof, "MyDrive/zgpu/visdrone",
+                                         ["none"], 10, echo=lambda *_: None)
+        assert validate_config(cfg) == [], validate_config(cfg)
+        assert cfg["model"]["family"] == "yolo" and cfg["data"]["format"] == "visdrone"
+        assert cfg["model"]["params"]["weights"] == "yolo11s.pt" and cfg["training"]["max_epochs"] == 50
+        assert cfg["task"]["primary_metric"] == "map50_95" and "AGPL" in spec
+
+
+def test_detection_tune_resume_and_eval_with_fake_yolo():
+    import importlib
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        sys.path.insert(0, str(_fake_ultralytics(tmp)))
+        sys.modules.pop("ultralytics", None)
+        try:
+            make_visdrone(tmp / "data")
+            cfg = tmp_cfg(tmp, model={"template": "detection", "family": "yolo", "params": {"weights": "yolo11n.pt"}},
+                          task={"type": "object_detection", "modality": "detection", "target": None,
+                                "primary_metric": "map50_95", "direction": "maximize"},
+                          data={"format": "visdrone"}, tuning={"n_trials": 2})
+            assert validate_config(cfg) == []
+            s1 = run_tuning(cfg)
+            assert s1["n_trials"] == 2 and s1["best_value"] == 0.31
+            trials = sorted((tmp / "drive_root" / "yolo_trials").glob("t_*/done.json"))
+            assert len(trials) == 2
+            yolo = importlib.import_module("ultralytics").YOLO
+            n_train = sum(1 for c in yolo.calls if c[0] == "train")
+            run_tuning(cfg, n_trials=3)
+            assert sum(1 for c in yolo.calls if c[0] == "train") == n_train + 1
+            res = run_final_evaluation(cfg, run_id="det", local_history=False)
+            assert res["test_metrics"]["map50_95"] == 0.31 and res["n_test"] == 6
+            assert (tmp / "drive_root" / "best" / "model" / "best.pt").exists()
+        finally:
+            sys.path.pop(0)
+            sys.modules.pop("ultralytics", None)
+
+
+def test_end_to_end_detection_run_on_local_backend():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        fake = _fake_ultralytics(tmp)
+        make_visdrone(tmp / "visdrone")
+        cfg = tmp_cfg(tmp, drive={"backend": "local"})
+        conf = tmp / "experiment.yaml"
+        from src.config import save_config
+
+        save_config(cfg, conf)
+        env = {**os.environ, "ZGPU_STATE_DIR": str(tmp / "state"), "ZGPU_SKIP_PIP": "1",
+               "ZGPU_HOME": str(tmp / ".zgpu"), "ZGPU_IN_SMOKE": "1", "PYTHONPATH": str(fake)}
+        r = subprocess.run([sys.executable, "-m", "src.cli", "run", "--prompt",
+                            "Huấn luyện YOLO phát hiện vật thể trên ảnh drone VisDrone, 2 trials",
+                            "--drive", str(tmp / "visdrone"), "--agent", "none", "--config", str(conf)],
+                           cwd=REPO, env=env, text=True, capture_output=True, timeout=600)
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out[-3000:]
+        assert "map50_95" in out and "best_model on Drive" in out and "stopping runtime" in out
+        saved = load_config(conf)
+        assert saved["data"]["format"] == "visdrone" and saved["model"]["family"] == "yolo"
+
+
+FAKE_COLAB_ALLOC = """#!/bin/sh
+# Fake `colab` for runtime allocation: refuses the GPUs listed in $REFUSE.
+for a in "$@"; do last="$a"; done
+case " $* " in
+  *" status "*) exit 1 ;;
+  *" new "*)
+    for g in $REFUSE; do
+      case " $* " in *" --gpu $g "*)
+        echo "[colab] Allocation refused (precondition failed). This can mean too many active sessions." >&2
+        exit 1 ;;
+      esac
+    done
+    echo "[colab] Session created."; exit 0 ;;
+esac
+exit 0
+"""
+
+
+def test_allocation_refused_retries_then_falls_back():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        fake = tmp / "colab"
+        fake.write_text(FAKE_COLAB_ALLOC)
+        fake.chmod(0o755)
+        os.environ["REFUSE"] = "T4"
+        try:
+            c = colab_client.ColabCliClient("s", "T4", binary=str(fake))
+            c.alloc_retries, c.alloc_retry_seconds = 1, 0.01
+            try:
+                c.ensure_session()
+            except colab_client.ColabError as exc:
+                assert "--gpu L4" in str(exc) and "colab sessions" in str(exc)
+            else:
+                raise AssertionError("T4 should be refused")
+            c.gpu_fallbacks = ["L4"]
+            c.ensure_session()
+            assert c.gpu == "L4"
+        finally:
+            os.environ.pop("REFUSE")
+
+
+def test_plan_stops_on_unknown_data_and_rejects_wrong_agent_modality():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        (tmp / "docs").mkdir()
+        (tmp / "docs" / "a.pdf").write_bytes(b"%PDF")
+        prof = profiler.profile_local(tmp / "docs")
+        try:
+            planner.make_plan("x", prof, "MyDrive/docs", ["none"], 10, echo=lambda *_: None)
+        except planner.PlanError as exc:
+            assert "DATA_CONVENTIONS" in str(exc)
+        else:
+            raise AssertionError("unknown data must stop the plan")
+
+        # the agent may not turn a detection dataset into image classification
+        vd = make_visdrone(tmp / "vd")
+        wrong = {"config": {"task": {"type": "image_classification", "modality": "image", "target": "label",
+                                     "primary_metric": "f1_macro"},
+                            "model": {"template": "image", "family": "resnet18"}},
+                 "spec_markdown": "phân loại ảnh"}
+        os.environ["ZGPU_AGY_BIN"] = _fake_agent(tmp, "agy", json.dumps({"result": json.dumps(wrong)}))
+        try:
+            cfg, spec, used = planner.make_plan("YOLO", profiler.profile_local(vd), "MyDrive/vd", ["agy"], 30,
+                                                echo=lambda *_: None)
+        finally:
+            os.environ.pop("ZGPU_AGY_BIN")
+        assert used == "heuristic" and cfg["model"]["family"] == "yolo" and "agent changed the data type" in spec
+
+
 def test_classify_url():
     from src.data_fetch import classify_url, default_target
 

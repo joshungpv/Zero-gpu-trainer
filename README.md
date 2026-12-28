@@ -19,6 +19,66 @@ zgpu run --prompt "Dự đoán khách hàng rời bỏ (cột churn), ưu tiên 
 
 Yêu cầu: Python ≥ 3.10; Google Colab CLI chạy trên **Linux/macOS** với Python ≥ 3.12 (`zgpu auth` sẽ nhắc cài `pip install google-colab-cli` nếu chưa có).
 
+## Ví dụ đầy đủ: YOLO phát hiện vật thể trên ảnh drone (VisDrone)
+
+Từ máy chưa có gì đến model tốt nhất trên Drive. Máy bạn không cần GPU.
+
+```bash
+# 1. Cài (Linux, macOS hoặc WSL): zgpu + Google Colab CLI
+curl -fsSL https://raw.githubusercontent.com/joshungpv/Zero-gpu-trainer/main/install.sh | bash
+
+# 2. Tạo thư mục làm việc
+mkdir visdrone-yolo && cd visdrone-yolo
+zgpu init
+
+# 3. Đăng nhập một lần: mở link Colab in ra, dán mã; rồi chọn cách đọc Drive (mặc định: colab)
+zgpu auth
+
+# 4. Tải VisDrone thẳng vào Drive (train ~1.5 GB, val ~82 MB, test-dev ~311 MB), qua Colab
+zgpu data fetch --drive MyDrive/zgpu/visdrone \
+  --url https://github.com/ultralytics/assets/releases/download/v0.0.0/VisDrone2019-DET-train.zip \
+  --url https://github.com/ultralytics/assets/releases/download/v0.0.0/VisDrone2019-DET-val.zip \
+  --url https://github.com/ultralytics/assets/releases/download/v0.0.0/VisDrone2019-DET-test-dev.zip
+
+# 5. Xem kế hoạch trước (không tốn GPU): sinh spec.md + config/experiment.yaml
+zgpu run --dry-run --drive MyDrive/zgpu/visdrone \
+  --prompt "Huấn luyện YOLO phát hiện vật thể trên ảnh drone VisDrone, tối ưu mAP50-95, dùng test-dev làm tập test"
+
+# 6. Chạy thật (cùng lệnh, bỏ --dry-run). Tuỳ chọn: thêm "yolo11s", "50 epochs", "3 trials", "tối đa 6 giờ" vào prompt
+zgpu run --drive MyDrive/zgpu/visdrone \
+  --prompt "Huấn luyện YOLO phát hiện vật thể trên ảnh drone VisDrone, tối ưu mAP50-95, dùng test-dev làm tập test"
+
+# 7. Theo dõi ở terminal khác: bước đang chạy, runtime Colab, log, trial tốt nhất
+zgpu watch
+
+# 8. Xem kết quả
+zgpu status
+```
+
+Kết quả nằm trên Drive ở `MyDrive/zgpu/visdrone/`:
+- `best/model/best.pt`: trọng số YOLO tốt nhất (theo mAP50-95 trên val), `best/best_trial.json`: tham số của nó
+- `runs/<run_id>/metrics.json`: mAP50-95, mAP50, precision, recall trên test-dev (đo một lần)
+- `yolo_trials/`: từng trial (weights mỗi epoch, nên mất kết nối thì chạy lại lệnh ở bước 6 để chạy tiếp), `optuna/`: study
+- `spec.md`, `config/experiment.yaml`, `logs/`: bản sao trạng thái của lần chạy
+
+Lưu ý:
+- zgpu tự nhận định dạng VisDrone, ghi `data.format: visdrone` vào config, và chuyển sang định dạng YOLO trên Colab trước khi huấn luyện. Mặc định dùng `yolo11n.pt`, 30 epoch mỗi trial, 3 trial, GPU T4, trần 6 giờ. Mỗi trial là một lần huấn luyện đầy đủ, nên một lần chạy có thể mất vài giờ.
+- Nếu Colab báo "Allocation refused" (hết lượt GPU miễn phí, hoặc còn runtime cũ): xem `zgpu colab status`, tắt runtime thừa, chờ một lúc, hoặc thử `--gpu L4` (Colab Pro). Có thể đặt `colab.gpu_fallbacks: [L4]` trong config để tự thử GPU khác.
+- YOLO dùng thư viện Ultralytics, giấy phép **AGPL-3.0**: kiểm tra điều khoản trước khi đưa vào sản phẩm.
+
+## Ví dụ nhanh: dữ liệu bảng, không cần GPU
+
+Dự đoán khách hàng rời bỏ trên bộ Telco Customer Churn (dataset `scikit-learn/churn-prediction` trên Hugging Face, CC-BY-4.0, cột target `Churn`):
+
+```bash
+mkdir churn && cd churn && zgpu init
+zgpu run --gpu cpu --url hf:scikit-learn/churn-prediction --drive MyDrive/zgpu/churn \
+  --prompt "Dự đoán cột Churn (khách hàng rời bỏ), tối ưu F1, 30 trials"
+zgpu status
+```
+
+LightGBM chạy trên runtime CPU của Colab trong vài phút; model tốt nhất ở `MyDrive/zgpu/churn/best/model`.
+
 ## Cài thẳng từ GitHub (không cần clone)
 
 Một dòng, cài cả `zgpu` và Google Colab CLI (Linux, macOS, WSL; dùng uv hoặc pipx nếu có, không thì tạo venv riêng trong `~/.local/share/zgpu`):
@@ -108,7 +168,7 @@ Quy tắc chung cho mọi agent nằm trong `AGENTS.md`; `CLAUDE.md` và `GEMINI
 
 ## Template, ngân sách, quy ước dữ liệu
 
-- Template có sẵn trong gói (`src/resources/templates/`): `tabular` (LightGBM, CPU), `text` (TF-IDF + Logistic Regression), `image` (ResNet-18 fine-tune, cần torch, GPU T4). Code huấn luyện cố định trong `src/train.py`. Thêm template riêng bằng file `templates/<tên>.yaml` trong thư mục làm việc.
+- Template có sẵn trong gói (`src/resources/templates/`): `tabular` (LightGBM, CPU), `text` (TF-IDF + Logistic Regression), `image` (ResNet-18 fine-tune, cần torch, GPU T4), `detection` (Ultralytics YOLO, AGPL-3.0, bộ chuyển cố định cho VisDrone/COCO/VOC/YOLO, GPU T4). Code huấn luyện cố định trong `src/train.py`. Thêm template riêng bằng file `templates/<tên>.yaml` trong thư mục làm việc.
 - Điểm dừng: `tuning.n_trials`, `tuning.timeout_minutes`, `tuning.target_score` (dừng sớm khi đạt), `colab.max_runtime_hours` (trần cứng cho cả job). Prompt như "20 trials, tối đa 2 giờ, A100" cũng được hiểu.
 - Bố cục dữ liệu trên Drive: xem [docs/DATA_CONVENTIONS.md](docs/DATA_CONVENTIONS.md). Lỗi bố cục được liệt kê trong `spec.md`.
 
