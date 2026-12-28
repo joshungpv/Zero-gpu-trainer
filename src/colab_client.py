@@ -1,0 +1,331 @@
+"""Adapter around Google's official Colab CLI (`colab`, PyPI: google-colab-cli).
+
+Verified against google-colab-cli 0.8.1. Commands used:
+  colab new -s NAME [--gpu T4|L4|A100|H100|G4]   create a runtime (session)
+  colab status -s NAME                           does it exist / what hardware
+  colab exec -s NAME -f script.py --timeout 0    run a local .py on the VM, output streams back
+  colab upload -s NAME LOCAL REMOTE              copy a file to the VM
+  colab drivemount -s NAME                       mount Drive at /content/drive (may print a consent link)
+  colab stop -s NAME                             terminate the VM and release quota
+  colab sessions                                 list active sessions
+
+The backend is chosen with `colab.backend` in config: `colab_cli` (default) or
+`local` (runs the same steps on this machine; used by tests and for debugging).
+"""
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable
+
+from .config import REPO_ROOT
+
+PROFILE_MARKER = "ZGPU_PROFILE_JSON="
+FOLDER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,}$")
+FOLDER_URL_RE = re.compile(r"drive\.google\.com/.*?(?:folders/|id=)([A-Za-z0-9_-]{20,})")
+
+
+class ColabError(RuntimeError):
+    pass
+
+
+# ------------------------------------------------------------------ Drive paths
+def parse_drive_ref(ref: str) -> tuple[str, str]:
+    """Return ("id", folder_id) or ("path", path) for a --drive argument."""
+    ref = ref.strip()
+    m = FOLDER_URL_RE.search(ref)
+    if m:
+        return "id", m.group(1)
+    if FOLDER_ID_RE.match(ref) and "/" not in ref:
+        return "id", ref
+    return "path", ref
+
+
+def drive_mount_path(drive_path: str, mount: str = "/content/drive") -> str:
+    """Map 'MyDrive/x', 'x' or '/content/drive/MyDrive/x' to the path on the Colab VM."""
+    raw = drive_path.strip()
+    if raw.startswith("/content/") or (raw.startswith("/") and Path(raw).exists()):
+        return raw
+    raw = raw.strip("/")
+    first = raw.split("/")[0]
+    if first in {"MyDrive", "Shareddrives", ".shortcut-targets-by-id"}:
+        return f"{mount}/{raw}"
+    if first in {"My Drive"}:
+        return f"{mount}/MyDrive/{raw[len('My Drive/'):]}"
+    return f"{mount}/MyDrive/{raw}"
+
+
+# ------------------------------------------------------------------ helpers
+def _python_wrapper(shell_cmd: str, timeout_s: int | None) -> str:
+    """A tiny Python script that runs a shell command on the VM and streams its output."""
+    return (
+        "import subprocess, sys\n"
+        f"cmd = {shell_cmd!r}\n"
+        f"timeout = {timeout_s!r}\n"
+        "p = subprocess.Popen(['bash', '-lc', cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,"
+        " text=True, bufsize=1)\n"
+        "try:\n"
+        "    for line in p.stdout:\n"
+        "        print(line, end='', flush=True)\n"
+        "    rc = p.wait(timeout=timeout)\n"
+        "except subprocess.TimeoutExpired:\n"
+        "    p.kill(); print('[zgpu] remote job hit max_runtime_hours, killed', flush=True); rc = 124\n"
+        "if rc:\n"
+        "    raise SystemExit(rc)\n"
+    )
+
+
+def make_code_bundle(dest: Path, overrides: dict[str, Path] | None = None) -> Path:
+    """Tar the working tree (git-tracked files + generated state), without secrets or data."""
+    files: list[str] = []
+    try:
+        out = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "-co", "--exclude-standard"],
+                             capture_output=True, text=True, check=True).stdout
+        files = [f for f in out.splitlines() if f]
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        for p in REPO_ROOT.rglob("*"):
+            rel = p.relative_to(REPO_ROOT).as_posix()
+            if p.is_file() and not any(part in {".git", ".zgpu", "__pycache__", "data", ".venv"}
+                                       for part in Path(rel).parts):
+                files.append(rel)
+    blocked = re.compile(r"(^|/)(\.zgpu/|credentials\.json$|token\.json$|client_secret.*\.json$|.*\.token$|\.env$)")
+    overrides = {k: v for k, v in (overrides or {}).items() if v and Path(v).exists()}
+    with tarfile.open(dest, "w:gz") as tar:
+        for rel in sorted(set(files)):
+            if rel in overrides or blocked.search(rel) or not (REPO_ROOT / rel).is_file():
+                continue
+            tar.add(REPO_ROOT / rel, arcname=rel)
+        for arcname, path in overrides.items():  # generated config/spec win over tracked copies
+            tar.add(path, arcname=arcname)
+    return dest
+
+
+# ------------------------------------------------------------------ backends
+class ColabClient:
+    """Common interface. All methods raise ColabError on failure."""
+
+    def __init__(self, session: str, gpu: str | None = None):
+        self.session, self.gpu = session, gpu
+
+    def ensure_session(self) -> None: ...
+    def exists(self) -> bool: ...
+    def status(self) -> str: ...
+    def sessions(self) -> str: ...
+    def upload(self, local: Path, remote: str) -> None: ...
+    def mount_drive(self) -> None: ...
+    def stop(self) -> None: ...
+
+    def run_shell(self, cmd: str, timeout_s: int | None = None,
+                  on_line: Callable[[str], None] | None = None) -> int: ...
+
+
+class ColabCliClient(ColabClient):
+    def __init__(self, session: str, gpu: str | None = None, binary: str | None = None,
+                 use_adc: bool = False):
+        super().__init__(session, gpu)
+        self.binary = binary or shutil.which(os.environ.get("ZGPU_COLAB_BIN", "colab"))
+        if not self.binary:
+            raise ColabError("Colab CLI not found. Install: pip install google-colab-cli, then `zgpu auth`.")
+        # google-colab-cli 0.8.1 defaults to --auth oauth2; pass it explicitly so a changed default
+        # in a later release does not silently switch strategies.
+        self.prefix = [self.binary, "--auth", "adc" if use_adc else "oauth2"]
+
+    def _run(self, args: list[str], capture: bool = True, check: bool = True,
+             timeout: float | None = None) -> subprocess.CompletedProcess:
+        r = subprocess.run(self.prefix + args, text=True, capture_output=capture, timeout=timeout)
+        if check and r.returncode != 0:
+            msg = (r.stderr or r.stdout or "").strip() if capture else ""
+            raise ColabError(f"`colab {' '.join(args[:2])}` failed (exit {r.returncode}). {msg}")
+        return r
+
+    def exists(self) -> bool:
+        return self._run(["status", "-s", self.session], check=False).returncode == 0
+
+    def ensure_session(self) -> None:
+        if self.exists():
+            return
+        args = ["new", "-s", self.session] + (["--gpu", self.gpu] if self.gpu else [])
+        print(f"[colab] creating runtime '{self.session}' ({self.gpu or 'CPU'})…", flush=True)
+        self._run(args, capture=False)
+
+    def status(self) -> str:
+        r = self._run(["status", "-s", self.session], check=False)
+        return (r.stdout or r.stderr).strip()
+
+    def sessions(self) -> str:
+        return self._run(["sessions"], check=False).stdout.strip()
+
+    def upload(self, local: Path, remote: str) -> None:
+        self._run(["upload", "-s", self.session, str(local), remote])
+
+    def mount_drive(self) -> None:
+        # Interactive on purpose: the first mount may print a consent link and wait for Enter.
+        self._run(["drivemount", "-s", self.session], capture=False)
+
+    def stop(self) -> None:
+        self._run(["stop", "-s", self.session], check=False)
+
+    def run_shell(self, cmd: str, timeout_s: int | None = None,
+                  on_line: Callable[[str], None] | None = None) -> int:
+        with tempfile.NamedTemporaryFile("w", suffix=".py", prefix="zgpu_job_", delete=False) as fh:
+            fh.write(_python_wrapper(cmd, timeout_s))
+            script = fh.name
+        try:
+            args = self.prefix + ["exec", "-s", self.session, "-f", script, "--timeout", "0"]
+            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            assert p.stdout is not None
+            deadline = time.time() + timeout_s + 300 if timeout_s else None
+            for line in p.stdout:
+                (on_line or (lambda s: print(s, end="", flush=True)))(line)
+                if deadline and time.time() > deadline:
+                    p.kill()
+                    raise ColabError("Remote job exceeded max_runtime_hours")
+            return p.wait()
+        finally:
+            os.unlink(script)
+
+
+class LocalClient(ColabClient):
+    """Runs the same steps on this machine (tests / debugging). No GPU needed."""
+
+    def __init__(self, session: str = "local", gpu: str | None = None):
+        super().__init__(session, gpu)
+        self.started = False
+        self.log: list[str] = []
+
+    def exists(self) -> bool:
+        return self.started
+
+    def ensure_session(self) -> None:
+        self.started = True
+        self.log.append("ensure_session")
+
+    def status(self) -> str:
+        return f"local session '{self.session}' {'running' if self.started else 'stopped'}"
+
+    def sessions(self) -> str:
+        return self.status()
+
+    def upload(self, local: Path, remote: str) -> None:
+        Path(remote).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local, remote)
+        self.log.append(f"upload {remote}")
+
+    def mount_drive(self) -> None:
+        self.log.append("mount_drive")
+
+    def stop(self) -> None:
+        self.started = False
+        self.log.append("stop")
+
+    def run_shell(self, cmd: str, timeout_s: int | None = None,
+                  on_line: Callable[[str], None] | None = None) -> int:
+        self.log.append(f"run {cmd[:60]}")
+        p = subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        assert p.stdout is not None
+        for line in p.stdout:
+            (on_line or (lambda s: print(s, end="", flush=True)))(line)
+        try:
+            return p.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return 124
+
+
+def make_client(cfg: dict, session: str | None = None, gpu: str | None | bool = True) -> ColabClient:
+    colab = cfg["colab"]
+    name = session or colab["session"]
+    the_gpu = colab.get("gpu") if gpu is True else (gpu or None)
+    if colab["backend"] == "local":
+        return LocalClient(name, the_gpu)
+    from .auth import load_state
+
+    use_adc = load_state().get("colab", {}).get("auth_mode") == "adc"
+    return ColabCliClient(name, the_gpu, use_adc=use_adc)
+
+
+# ------------------------------------------------------------------ remote job
+def build_job_script(cfg: dict, run_id: str, steps: tuple[str, ...] = ("tune", "eval")) -> str:
+    code = cfg["paths"].get("remote_code", "/content/zero-gpu-trainer")
+    q = shlex.quote
+    lines = [
+        "set -euo pipefail",
+        f"cd {q(code)}",
+        f"export ZGPU_RUN_ID={q(run_id)} PYTHONUNBUFFERED=1",
+    ]
+    if not os.environ.get("ZGPU_SKIP_PIP"):
+        lines.append("python -m pip install -q -e . 2>&1 | tail -n 3")
+    conf = q(f"{code}/config/experiment.yaml")
+    lines.append(f"python scripts/sync_drive.py to_local --config {conf}")
+    if "tune" in steps:
+        lines.append(f"python -m zgpu.cli tune --config {conf}")
+    if "eval" in steps:
+        lines.append(f"python -m zgpu.cli eval --config {conf} --run-id {q(run_id)}")
+    lines.append(f"python scripts/sync_drive.py to_drive --config {conf}")
+    return "\n".join(lines)
+
+
+def push_code(client: ColabClient, cfg: dict, config_path: Path | None = None,
+              spec_path: Path | None = None) -> None:
+    """Send the code (with the generated config/spec) to the VM."""
+    code = cfg["paths"].get("remote_code", "/content/zero-gpu-trainer")
+    q = shlex.quote
+    colab = cfg["colab"]
+    state_files = {"config/experiment.yaml": config_path or REPO_ROOT / "config" / "experiment.yaml",
+                   "spec.md": spec_path or REPO_ROOT / "spec.md"}
+    with tempfile.TemporaryDirectory() as tmp:
+        if colab.get("code_sync") == "git":
+            ref = colab.get("repo_ref")
+            cmd = (f"if [ -d {q(code)}/.git ]; then git -C {q(code)} pull --ff-only; "
+                   f"else git clone {q(colab['repo_url'])} {q(code)}; fi"
+                   + (f" && git -C {q(code)} checkout {q(ref)}" if ref else ""))
+            if client.run_shell(cmd) != 0:
+                raise ColabError("git clone/pull failed on the VM (private repo? use code_sync: upload)")
+            bundle = Path(tmp) / "state.tar.gz"
+            with tarfile.open(bundle, "w:gz") as tar:
+                for arcname, f in state_files.items():
+                    if Path(f).exists():
+                        tar.add(f, arcname=arcname)
+        else:
+            bundle = make_code_bundle(Path(tmp) / "code.tar.gz", state_files)
+            if client.run_shell(f"rm -rf {q(code)} && mkdir -p {q(code)}") != 0:
+                raise ColabError("Could not prepare the code folder on the VM")
+        remote_bundle = f"{code}.bundle.tar.gz"
+        client.upload(bundle, remote_bundle)
+        if client.run_shell(f"tar -xzf {q(remote_bundle)} -C {q(code)} && rm -f {q(remote_bundle)}") != 0:
+            raise ColabError("Could not unpack the code on the VM")
+
+
+def profile_remote(client: ColabClient, drive_path: str, prompt: str) -> dict:
+    """Profile a Drive folder on a (CPU) Colab VM with Drive mounted. Reads metadata + a sample only."""
+    import json
+
+    client.mount_drive()
+    remote_script = "/content/zgpu_profiler.py"
+    client.upload(REPO_ROOT / "src" / "profiler.py", remote_script)
+    found: list[str] = []
+
+    def on_line(line: str) -> None:
+        if line.startswith(PROFILE_MARKER):
+            found.append(line[len(PROFILE_MARKER):])
+        else:
+            print(line, end="", flush=True)
+
+    cmd = f"python {remote_script} {shlex.quote(drive_mount_path(drive_path))} {shlex.quote(prompt)}"
+    rc = client.run_shell(cmd, timeout_s=900, on_line=on_line)
+    if rc != 0 or not found:
+        raise ColabError(f"Remote profiling failed (exit {rc}). Check the Drive path: {drive_path}")
+    return json.loads(found[-1])
+
+
+def python_exe() -> str:
+    return sys.executable

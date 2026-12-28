@@ -1,0 +1,31 @@
+# --- credentials: never commit ---
+.zgpu/
+*.token
+credentials.json
+token.json
+client_secret*.json
+.colab-cli-oauth-config.json
+.env
+
+# --- python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# --- local data / artifacts (live on Drive, not in git) ---
+data/
+outputs/
+artifacts/
+*.db
+*.sqlite
+*.ckpt
+*.pt
+*.joblib
+.zgpu_bundle*
+logs/run_state.local.json

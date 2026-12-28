@@ -1,0 +1,76 @@
+# zero-gpu-trainer experiment config.
+# `zgpu run` regenerates this file from your prompt + the Drive dataset profile.
+# It is plain YAML on disk on purpose: any agent (claude / agy) or person can
+# read it mid-way and continue. Sections marked LOCKED are guarded: agents may
+# not change them unless the user explicitly asks.
+
+project:
+  name: example-project
+  seed: 42
+
+task:
+  type: classification          # classification | regression | text_classification | image_classification
+  modality: tabular             # tabular | text | image
+  target: label                 # target column (tabular/text) - ignored for image folders
+  text_column: null             # text column for text tasks
+  primary_metric: f1_macro      # see src/evaluate.py METRICS
+  direction: maximize           # maximize | minimize
+
+data:
+  drive_path: MyDrive/datasets/example   # folder on Drive (path under the Drive root, or a folder id with drive.backend=api)
+  files: []                     # files to use; empty = auto (all csv/parquet/tsv/jsonl in the folder)
+  drop_columns: []              # id-like / leaky columns to drop
+
+# LOCKED: the hold-out split. Changing it invalidates every past result.
+split:
+  test_size: 0.2
+  val_size: 0.1                 # fraction of the whole dataset
+  stratify: true                # classification only
+  group_column: null            # keep groups together (e.g. user_id) to avoid leakage
+
+model:
+  template: tabular             # templates/<name>.yaml supplies family + search space defaults
+  family: lightgbm              # lightgbm | random_forest | logistic_regression | ridge | tfidf_logreg | resnet18
+  params: {}                    # fixed params merged under tuned params
+
+training:
+  early_stopping_rounds: 50
+  max_epochs: 20                # torch models
+  patience: 3                   # torch models
+  batch_size: 64
+
+# Budget and stop rules (whichever comes first ends tuning).
+tuning:
+  n_trials: 30                  # total trials (resumed studies only run the remainder)
+  timeout_minutes: 90           # tuning wall clock per run
+  target_score: null            # stop early once the best val score reaches this (e.g. 0.90)
+  study_name: null              # default: <project.name>
+  search_space: {}              # optional override, e.g. {learning_rate: {type: float, low: 0.01, high: 0.3, log: true}}
+
+# LOCKED: final evaluation on the hold-out test set.
+evaluation:
+  metrics: []                   # extra metrics; primary_metric is always computed
+
+paths:
+  drive_root: /content/drive/MyDrive/zgpu/example-project   # all state (Optuna DB, checkpoints, metrics) lives here
+  local_data: /content/data     # fast local copy on the Colab VM
+  local_work: /content/zgpu_work
+  remote_code: /content/zero-gpu-trainer   # where the code is unpacked on the VM
+
+colab:
+  backend: colab_cli            # colab_cli (Google's official `colab` CLI) | local (run on this machine, for tests)
+  session: zgpu
+  gpu: T4                       # null for CPU; T4 | L4 | A100 | H100 | G4
+  max_runtime_hours: 3          # hard cap for the whole remote job; the runtime is stopped after it
+  code_sync: upload             # upload (send this working tree) | git (clone/pull repo_url on the VM)
+  repo_url: null
+  repo_ref: null
+  # `zgpu run` ALWAYS stops the runtime in a `finally` block (also on errors).
+
+drive:
+  backend: auto                 # auto (what `zgpu auth` chose) | colab (profile on a CPU Colab VM) | local (Drive for desktop folder) | api (Drive API)
+
+agent:
+  default: agy                  # agy | claude | none (heuristic planner only); override with `zgpu run --agent`
+  fallback: claude
+  timeout_seconds: 300

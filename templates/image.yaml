@@ -1,0 +1,22 @@
+# Template: image classification (CV) from class folders.
+# Drive layout: <folder>/<class_name>/<image files>  (zip/tar archives are extracted on Colab).
+description: Image classification by fine-tuning ResNet-18 (needs torch; Colab GPU recommended)
+task:
+  modality: image
+  type: image_classification
+  target: label
+  primary_metric: accuracy
+  direction: maximize
+model:
+  template: image
+  family: resnet18
+training:
+  max_epochs: 15
+  patience: 3
+  batch_size: 64
+tuning:
+  n_trials: 8
+  timeout_minutes: 150
+colab:
+  gpu: T4
+  max_runtime_hours: 3

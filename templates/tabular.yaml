@@ -1,0 +1,17 @@
+# Template: tabular data (CSV / TSV / Parquet / JSONL), classification or regression.
+# Drive layout: one table (or several with identical columns), one row per sample,
+# a target column. A file whose name contains "train" is preferred when several exist.
+description: Tabular classification/regression with LightGBM (CPU is enough; GPU optional)
+task:
+  modality: tabular
+model:
+  template: tabular
+  family: lightgbm
+training:
+  early_stopping_rounds: 50
+tuning:
+  n_trials: 40
+  timeout_minutes: 60
+colab:
+  gpu: null            # LightGBM does not need a GPU; a CPU runtime saves quota
+  max_runtime_hours: 2

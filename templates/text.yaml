@@ -1,0 +1,17 @@
+# Template: text classification (NLP) from a table with a text column + label column.
+# Drive layout: CSV/TSV/Parquet/JSONL with e.g. columns `text,label`.
+description: Text classification with TF-IDF + logistic regression (fast strong baseline, no GPU)
+task:
+  modality: text
+  type: text_classification
+  primary_metric: f1_macro
+  direction: maximize
+model:
+  template: text
+  family: tfidf_logreg
+tuning:
+  n_trials: 25
+  timeout_minutes: 45
+colab:
+  gpu: null
+  max_runtime_hours: 2
