@@ -73,8 +73,19 @@ colab:
 
 # Agent commands (zgpu up / push / exec / logs / status / down / sync): where they run by default.
 bridge:
-  target: colab                 # colab | a Host from ~/.ssh/config (e.g. gpu0) | a name under targets:
+  target: colab                 # colab | kaggle | a Host from ~/.ssh/config (e.g. gpu0) | a name under targets:
   max_hours: 3                  # default cap for `zgpu up` on Colab (runtime auto-stops)
+
+# --target kaggle: Kaggle's free GPU (about 30 h/week), one batch run per `zgpu exec -t kaggle`.
+# Token: `zgpu auth --kaggle-json ~/Downloads/kaggle.json`. Needs the Kaggle CLI (`uv tool install kaggle`).
+kaggle:
+  gpu: T4                       # T4 (2x T4) | P100 | L4 | cpu
+  max_hours: 3                  # time limit of each run (max 12); the run stops by itself after it
+  internet: true                # pip install during the run (may need a phone-verified Kaggle account)
+  datasets: []                  # Kaggle Datasets mounted read-only under /kaggle/input, e.g. owner/slug
+  competitions: []              # competition slugs (accept the rules on kaggle.com first)
+  models: []                    # owner/model/framework/variation/version
+  max_code_mb: 1.0              # the code goes inline with each run: keep data and weights out of it
 
 # Optional named ssh targets (a Host alias in ~/.ssh/config works without anything here).
 targets: {}

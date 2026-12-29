@@ -83,6 +83,11 @@ DEFAULTS: dict[str, Any] = {
     "compute": {"backend": "colab"},
     "bridge": {"target": "colab", "max_hours": 3},
     "targets": {},
+    "kaggle": {
+        "username": None, "gpu": "T4", "max_hours": 3, "internet": True, "private": True,
+        "datasets": [], "competitions": [], "models": [], "kernel_sources": [], "kernel_slug": None,
+        "max_code_mb": 1.0, "download_outputs": True,
+    },
     "ssh": {
         "host": None, "user": None, "port": 22, "key_path": None, "workdir": "~/zgpu",
         "python": "python3", "venv": True, "max_runtime_hours": 2, "sync_back": "auto",
@@ -204,6 +209,20 @@ def validate_config(cfg: dict) -> list[str]:
             errors.append(f"targets.{name} needs at least host: (or use a Host alias from ~/.ssh/config)")
         elif any(spec.get(k) for k in ("password", "passphrase", "private_key")):
             errors.append(f"targets.{name}: passwords/keys are not stored in config; use key_path")
+
+    kg = cfg.get("kaggle") or {}
+    if kg.get("gpu") not in (None, "cpu", "CPU", "T4", "P100", "L4", "L4X1", "A100", "H100"):
+        errors.append("kaggle.gpu must be T4, P100, L4, cpu or null")
+    try:
+        if not 0 < float(kg.get("max_hours", 3)) <= 12:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("kaggle.max_hours must be > 0 and <= 12 (Kaggle ends a session after 12 h)")
+    for key in ("datasets", "competitions", "models", "kernel_sources"):
+        if not isinstance(kg.get(key, []), list):
+            errors.append(f"kaggle.{key} must be a list")
+    if any(kg.get(k) for k in ("key", "token", "api_key", "password")):
+        errors.append("kaggle: tokens are not stored in config; use `zgpu auth --kaggle-json`")
 
     compute = (cfg.get("compute") or {}).get("backend", "colab")
     if compute not in {"colab", "ssh"}:

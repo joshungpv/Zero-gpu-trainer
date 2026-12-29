@@ -294,12 +294,18 @@ def setup_kaggle(kaggle_json: str, echo=print) -> bool:
     """Store the Kaggle API token (kaggle.json) in the keyring or ~/.zgpu/kaggle.json (0600)."""
     src = Path(kaggle_json).expanduser()
     try:
-        data = json.loads(src.read_text(encoding="utf-8"))
-        if not {"username", "key"} <= set(data):
-            raise ValueError("needs 'username' and 'key'")
+        raw = src.read_text(encoding="utf-8").strip()
+        if raw.startswith("KGAT_"):  # a new-style API token saved as plain text (~/.kaggle/access_token)
+            data = {"username": None, "key": raw}
+        else:
+            data = json.loads(raw)
+            if not {"username", "key"} <= set(data):
+                raise ValueError("needs 'username' and 'key'")
     except (OSError, ValueError) as exc:
         echo(f"Not a valid kaggle.json ({exc}). Download it from kaggle.com > Settings > API.")
         return False
+    if data["username"] is None:
+        echo("Saved a KGAT_ API token. For `--target kaggle`, also set kaggle.username in config/experiment.yaml.")
     text = json.dumps({"username": data["username"], "key": data["key"]})
     where = "file"
     kr = _keyring()
