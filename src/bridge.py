@@ -3,6 +3,7 @@
 The agent (Claude Code, agy...) writes its own code. zgpu only makes the GPU quick to use.
 Every command takes --target (default: config `bridge.target`, else colab):
   colab            a Google Colab runtime; code and outputs live on Google Drive
+  kaggle           Kaggle's free GPU, one batch run per exec (see kaggle_target.py)
   gpu0, gpu1, ...  a Host from ~/.ssh/config (or `targets:` in config); code and outputs live
                    on that machine under <workdir>/projects/<project>/, `zgpu sync` copies outputs back
 New platforms are added as another Target adapter; the commands stay the same.
@@ -126,6 +127,33 @@ def minutes_left(st: dict) -> float | None:
 
 def session_name(cfg: dict, explicit: str | None = None) -> str:
     return explicit or cfg["colab"].get("session") or "zgpu"
+
+
+def list_project_files(root: Path, max_mb: float) -> tuple[list[Path], list[str]]:
+    """Files of a project to send: git-tracked + untracked (.gitignore respected), never secrets."""
+    try:
+        r = subprocess.run(["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "-z"],
+                           capture_output=True, text=True, timeout=60)
+        names = [n for n in r.stdout.split("\0") if n] if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        names = None
+    if names is None:  # not a git repo: walk, skipping the usual heavy/output folders
+        names = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel = Path(dirpath).relative_to(root)
+            dirnames[:] = [d for d in dirnames if not (rel == Path(".") and d in DEFAULT_SKIP_DIRS)
+                           and not ALWAYS_SKIP.search(str(rel / d))]
+            names += [str(rel / f) if str(rel) != "." else f for f in filenames]
+    files, skipped = [], []
+    for n in sorted(set(names)):
+        p = root / n
+        if ALWAYS_SKIP.search(n) or not p.is_file() or p.is_symlink():
+            continue
+        if p.stat().st_size > max_mb * 1e6:
+            skipped.append(f"{n} ({p.stat().st_size / 1e6:.0f} MB)")
+            continue
+        files.append(p)
+    return files, skipped
 
 
 # ------------------------------------------------------------------ targets (adapters)
@@ -289,6 +317,8 @@ def resolve_target(cfg: dict, name: str | None = None):
     if name in {"colab", "local"}:
         return ColabTarget(cfg)
     targets = cfg.get("targets") or {}
+    if name == "kaggle" and name not in targets:
+        raise ColabError("The kaggle target has its own bridge: use make_bridge()")
     if name in targets:
         return SshTarget(cfg, name, dict(targets[name] or {}))
     if name in ssh_config_hosts():
@@ -297,9 +327,23 @@ def resolve_target(cfg: dict, name: str | None = None):
         user, _, rest = name.rpartition("@")
         host, _, port = rest.partition(":")
         return SshTarget(cfg, name, {"host": host, "user": user or None, "port": int(port) if port else None})
-    known = ", ".join(["colab", *targets, *ssh_config_hosts()][:12])
+    known = ", ".join(["colab", "kaggle", *targets, *ssh_config_hosts()][:12])
     raise ColabError(f"Unknown target '{name}'. Known: {known}. Add a Host to ~/.ssh/config or `targets.{name}` "
                      "to config/experiment.yaml.")
+
+
+def is_kaggle(cfg: dict, name: str | None = None) -> bool:
+    return (name or default_target(cfg)).strip() == "kaggle" and "kaggle" not in (cfg.get("targets") or {})
+
+
+def make_bridge(cfg: dict, workspace: Path, session: str | None = None, project: str | None = None,
+                echo: Callable[[str], None] = print, target: str | None = None):
+    """Bridge for colab / ssh targets, KaggleBridge for `--target kaggle` (batch runs, same commands)."""
+    if is_kaggle(cfg, target):
+        from .kaggle_target import KaggleBridge
+
+        return KaggleBridge(cfg, workspace, project=project, echo=echo)
+    return Bridge(cfg, workspace, session=session, project=project, echo=echo, target=target)
 
 
 # ------------------------------------------------------------------ the bridge
@@ -496,30 +540,7 @@ class Bridge:
 
     # ---------------------------------------------------------- push
     def list_files(self, max_mb: float) -> tuple[list[Path], list[str]]:
-        root = self.workspace
-        try:
-            r = subprocess.run(["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "-z"],
-                               capture_output=True, text=True, timeout=60)
-            names = [n for n in r.stdout.split("\0") if n] if r.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError):
-            names = None
-        if names is None:  # not a git repo: walk, skipping the usual heavy/output folders
-            names = []
-            for dirpath, dirnames, filenames in os.walk(root):
-                rel = Path(dirpath).relative_to(root)
-                dirnames[:] = [d for d in dirnames if not (rel == Path(".") and d in DEFAULT_SKIP_DIRS)
-                               and not ALWAYS_SKIP.search(str(rel / d))]
-                names += [str(rel / f) if str(rel) != "." else f for f in filenames]
-        files, skipped = [], []
-        for n in sorted(set(names)):
-            p = root / n
-            if ALWAYS_SKIP.search(n) or not p.is_file() or p.is_symlink():
-                continue
-            if p.stat().st_size > max_mb * 1e6:
-                skipped.append(f"{n} ({p.stat().st_size / 1e6:.0f} MB)")
-                continue
-            files.append(p)
-        return files, skipped
+        return list_project_files(self.workspace, max_mb)
 
     def push(self, delete: bool = False, max_mb: float = 50.0) -> dict:
         self.require_up()

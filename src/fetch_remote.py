@@ -103,7 +103,7 @@ def fetch(kind: str, ref: str, work: Path) -> None:
         snapshot_download(repo_id=ref, repo_type="dataset", local_dir=str(work))
         shutil.rmtree(work / ".cache", ignore_errors=True)
     elif kind in {"kaggle", "kaggle-comp"}:
-        if not Path("~/.kaggle/kaggle.json").expanduser().exists():
+        if not any(Path("~/.kaggle", f).expanduser().exists() for f in ("kaggle.json", "access_token")):
             raise RuntimeError("Kaggle token missing on the VM (run `zgpu auth --kaggle-json <file>`)")
         pip_install("kaggle")
         args = (["datasets", "download", "-d", ref] if kind == "kaggle"

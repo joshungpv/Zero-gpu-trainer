@@ -73,6 +73,13 @@ def fetch_to_drive(client: ColabClient, url: str, drive_path: str, extract: bool
     q = shlex.quote
     tmp = REMOTE_TMP if "ZGPU_REMOTE_TMP" in os.environ else client.tmp_dir
     script, kaggle = f"{tmp}/zgpu_fetch.py", client.kaggle_path
+    if kaggle_token:  # a new-style KGAT_ token goes in ~/.kaggle/access_token, not kaggle.json
+        try:
+            key = str(json.loads(kaggle_token).get("key") or "")
+        except (ValueError, AttributeError):
+            key = ""
+        if key.startswith("KGAT_"):
+            kaggle, kaggle_token = str(Path(kaggle).parent / "access_token"), key
     client.mount_drive()
     client.upload(PACKAGE_DIR / "fetch_remote.py", script)
     token_file = None

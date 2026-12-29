@@ -29,7 +29,7 @@ Claude Code, agy và các agent lập trình khác viết code huấn luyện r�
 - **Một runtime cho cả phiên.** `zgpu up` bật một runtime Colab và mount Drive một lần. Các lệnh sau dùng lại runtime đó, nên Google chỉ hỏi quyền Drive một lần, không phải ở mỗi bước.
 - **Code và model nằm trên Drive.** `zgpu push` chép dự án lên `MyDrive/zgpu/<dự án>/code`. Job chạy ở đó và ghi kết quả vào `MyDrive/zgpu/<dự án>/runs/<job>/`.
 - **Làm cho agent dùng.** Job chạy nền, `zgpu logs -f`, `zgpu status --json` với mã thoát rõ ràng, và `AGENTS.md` hướng dẫn agent dùng tất cả những lệnh này.
-- **Một bộ lệnh, nhiều nơi chạy.** `-t colab` (mặc định), `-t gpu0` cho một Host trong `~/.ssh/config` của bạn, hoặc một máy GPU thuê. Nền tảng mới được thêm bằng một adapter, còn lệnh giữ nguyên.
+- **Một bộ lệnh, nhiều nơi chạy.** `-t colab` (mặc định), `-t kaggle` cho GPU miễn phí của Kaggle, `-t gpu0` cho một Host trong `~/.ssh/config` của bạn, hoặc một máy GPU thuê. Nền tảng mới được thêm bằng một adapter, còn lệnh giữ nguyên.
 - **Không quên tắt runtime.** Mỗi runtime có trần giờ chạy (`--max-hours`) và tự tắt khi tới trần.
 
 Ngoài ra còn có luồng chạy bằng prompt (`zgpu run --prompt ...`): đọc hồ sơ dữ liệu, lập kế hoạch, tinh chỉnh bằng Optuna và đánh giá bằng template cố định, khi bạn muốn có một model truyền thống đã tinh chỉnh mà không phải viết code. Xem [luồng chạy bằng prompt](#tuỳ-chọn-luồng-chạy-bằng-prompt).
@@ -78,7 +78,7 @@ zgpu down                                            # tắt runtime
 
 Trong job có sẵn các biến môi trường: `ZGPU_RUN_DIR` (ghi kết quả vào đây), `ZGPU_JOB_ID`, `ZGPU_CODE_DIR`, `ZGPU_PROJECT_DIR`, `ZGPU_DATA_DIR` (`<dự án>/data`).
 
-## Nơi chạy: Colab hoặc máy của bạn
+## Nơi chạy: Colab, Kaggle hoặc máy của bạn
 
 Mọi lệnh cho agent đều nhận `-t/--target`. Không ghi thì nơi chạy là `colab`, hoặc `bridge.target` trong `config/experiment.yaml`, hoặc biến `$ZGPU_TARGET`.
 
@@ -100,18 +100,44 @@ zgpu down -t gpu0          # chỉ dừng job, máy vẫn bật
 | `zgpu down` | tắt runtime và trả hạn mức | dừng các job của zgpu; máy vẫn bật. **Máy thuê vẫn tính tiền cho tới khi bạn tắt nó trên trang nhà cung cấp.** |
 | Trần giờ | `--max-hours` (mặc định 3, tối đa 24): runtime tự tắt | `--max-hours` (mặc định `ssh.max_runtime_hours`, tối đa 72): job bị dừng ngay trên máy |
 
+### Kaggle (`-t kaggle`)
+
+Kaggle cho dùng GPU miễn phí (khoảng 30 giờ mỗi tuần; T4 x2, P100 hoặc L4) và có API để chạy code mà không cần mở trình duyệt. Kaggle hợp làm chỗ dự phòng khi Colab từ chối GPU, và cho những lần huấn luyện dài chạy một mạch. Cách chạy khác Colab: **mỗi lần `zgpu exec -t kaggle` là một lượt chạy riêng.** zgpu đẩy một phiên bản mới của một script Kaggle riêng tư (`<bạn>/zgpu-<dự án>`), script này giải nén code của bạn, chạy lệnh từ đầu đến cuối rồi dừng. Giữa hai lần exec không còn gì được giữ lại.
+
+```bash
+uv tool install kaggle                                   # Kaggle CLI chính thức (bản 2.2 trở lên)
+zgpu auth --kaggle-json ~/Downloads/kaggle.json          # kaggle.com > Settings > API
+zgpu up -t kaggle --gpu T4 --max-hours 3                 # kiểm tra token; chưa chạy gì
+zgpu exec -t kaggle --detach --data owner/my-dataset \
+  "pip install -q -r requirements.txt && python train.py"
+zgpu logs -t kaggle -f                                   # log trực tiếp; chạy xong thì tự tải kết quả về
+zgpu status -t kaggle --json                             # queued / running / done / failed, lượt GPU còn lại
+zgpu sync -t kaggle                                      # tải các lượt đã xong về ./runs/<dự án>/
+```
+
+| | `kaggle` |
+|---|---|
+| Code | gửi kèm mỗi lần exec (đã nén, tối đa `kaggle.max_code_mb`, mặc định 1 MB); `zgpu push` chỉ cho xem những gì sẽ được gửi |
+| Dữ liệu | Kaggle Dataset, cuộc thi hoặc model ghi trong mục `kaggle:` của config hoặc `exec --data`, chỉ đọc, nằm dưới `/kaggle/input` (`$ZGPU_DATA_DIR`) |
+| Kết quả | những gì lệnh ghi vào `$ZGPU_RUN_DIR` (`/kaggle/working`, tối đa 20 GB), tải về `./runs/<dự án>/<job>/` |
+| `zgpu up` | kiểm tra CLI và token, đặt GPU và giới hạn giờ cho mỗi lượt; không bật gì cả |
+| `zgpu down` / `kill` | **không dừng được lượt đang chạy**: API của Kaggle không có lệnh huỷ. zgpu đưa bạn đường dẫn tới trang để huỷ |
+| Trần giờ | `--max-hours` (mặc định 3, tối đa 12) là giới hạn giờ của mỗi lượt; Kaggle dừng lượt chạy ở mốc đó |
+
+Cần biết: GPU và mạng internet trên Kaggle có thể đòi tài khoản đã xác minh số điện thoại (kaggle.com > Settings). Nếu code không cần `pip install`, đặt `kaggle.internet: false`. Token kiểu mới `KGAT_` cũng dùng được: lưu bằng `zgpu auth --kaggle-json <file>` và đặt `kaggle.username` trong config.
+
 ## Các lệnh
 
 | Lệnh | Việc |
 |---|---|
-| `zgpu up [-t] [--gpu T4\|L4\|A100\|cpu] [--max-hours N]` | Bật (hoặc dùng lại) runtime, mount Drive một lần |
+| `zgpu up [-t] [--gpu T4\|L4\|A100\|cpu] [--max-hours N]` | Bật (hoặc dùng lại) runtime, mount Drive một lần (Kaggle: kiểm tra token, đặt GPU và giới hạn giờ) |
 | `zgpu push [-t] [--delete]` | Chép dự án (file trong git và file chưa track, theo `.gitignore`; bỏ qua file trên 50 MB, `.env`, khoá và token) |
-| `zgpu exec [-t] "<lệnh>" [--detach] [--push] [--cwd thư_mục_con] [--name nhãn]` | Chạy trong thư mục code; chạy thường thì trả về mã thoát của job |
+| `zgpu exec [-t] "<lệnh>" [--detach] [--push] [--cwd thư_mục_con] [--name nhãn] [--data owner/slug]` | Chạy trong thư mục code; chạy thường thì trả về mã thoát của job (`--data`: chỉ cho Kaggle) |
 | `zgpu logs [-t] [JOB] [-f] [-n 100]` | Xem hoặc theo dõi log của job (cũng lưu ở `runs/<job>/job.log`) |
 | `zgpu status [-t] [--json] [--offline]` | Runtime, số phút còn lại, các job, rồi tới lịch sử của luồng prompt |
 | `zgpu kill [-t] [JOB]` | Dừng một job |
-| `zgpu sync [-t]` | Máy SSH: chép `runs/` về `./runs/<dự án>/` |
-| `zgpu down [-t]` | Tắt runtime (Colab) hoặc dừng job (SSH) |
+| `zgpu sync [-t]` | Máy SSH và Kaggle: chép `runs/` về `./runs/<dự án>/` |
+| `zgpu down [-t]` | Tắt runtime (Colab) hoặc dừng job (SSH); lượt chạy Kaggle chỉ huỷ được trên kaggle.com |
 | `zgpu auth` | Đăng nhập một lần (Colab CLI + quyền Drive). `--check`, `--logout`, `--kaggle-json` |
 | `zgpu data fetch --url ... --drive ...` | Tải dữ liệu thẳng vào Drive qua Colab: http(s), Google Drive, Hugging Face, Kaggle |
 | `zgpu init` / `zgpu check` | Tạo thư mục làm việc (config, `AGENTS.md`, `.gitignore`) / kiểm cú pháp, config, đăng nhập và smoke test |
@@ -211,6 +237,7 @@ Study Optuna, model tốt nhất và metrics nằm ở `~/zgpu/state/<dự án>/
 Tất cả nằm trong `config/experiment.yaml`, là file YAML phẳng để người hoặc agent đọc và sửa:
 
 - **Lệnh cho agent:** `bridge.target` (nơi chạy mặc định), `bridge.max_hours` (trần giờ mặc định trên Colab), `targets:` (máy SSH đặt tên).
+- **Kaggle:** `kaggle.gpu`, `kaggle.max_hours` (mỗi lượt, tối đa 12), `kaggle.internet`, `kaggle.datasets`, `kaggle.competitions`, `kaggle.models`, `kaggle.username`.
 - **Colab:** `colab.gpu`, `colab.gpu_fallbacks` (ví dụ `[L4]`), `colab.alloc_retries`, `colab.session`.
 - **Ngân sách của luồng prompt:** `tuning.n_trials`, `tuning.timeout_minutes`, `tuning.target_score` (dừng sớm khi đạt), `colab.max_runtime_hours`.
 - **Nơi chạy của luồng prompt:** `compute.backend: colab` hoặc `ssh`, cùng mục `ssh:` (host, user, port, key_path, workdir, max_runtime_hours, sync_back, rclone_remote).
@@ -230,6 +257,7 @@ Những điều sau zgpu để bạn tự quyết:
 
 - **Runtime Colab đã mount thấy toàn bộ Google Drive của bạn,** nên code do agent viết có thể đọc hoặc xoá bất cứ file nào trong đó. Cách an toàn nhất là dùng một tài khoản Google riêng chỉ chứa dữ liệu huấn luyện.
 - **Trên máy SSH, agent có toàn quyền của user SSH đó.** Hãy dùng một user riêng không có quyền sudo.
+- **zgpu không dừng được một lượt chạy Kaggle.** Đã chạy thì lượt đó trừ vào giờ GPU hằng tuần của bạn cho tới khi xong hoặc bạn huỷ trên kaggle.com. Nên để `kaggle.max_hours` ngắn. Script Kaggle do zgpu tạo mặc định ở chế độ riêng tư (`kaggle.private`).
 - **Code đánh giá do agent tự viết có thể rò rỉ dữ liệu** (ví dụ chấm trên dữ liệu đã dùng để huấn luyện). Với kết quả quan trọng, hãy chấm lại bằng `zgpu eval`, phần đánh giá đã khoá.
 
 ## Câu hỏi thường gặp
@@ -249,7 +277,8 @@ Colab không cấp loại runtime đó cho bạn lúc này. Thường là hết 
 2. Chờ vài tiếng rồi chạy lại cùng lệnh.
 3. Với dữ liệu bảng hoặc văn bản, dùng runtime CPU: `--gpu cpu`.
 4. Có Colab Pro thì thử `--gpu L4`, hoặc đặt `colab.gpu_fallbacks: [L4]`.
-5. Hoặc chạy trên máy của bạn: `-t gpu0`.
+5. Hoặc chạy trên GPU miễn phí của Kaggle: `-t kaggle` (xem [Kaggle](#kaggle--t-kaggle)).
+6. Hoặc chạy trên máy của bạn: `-t gpu0`.
 </details>
 
 <details>
@@ -310,10 +339,10 @@ pip install google-colab-cli                                            # Colab 
 ```bash
 git clone https://github.com/joshungpv/Zero-gpu-trainer && cd Zero-gpu-trainer
 pip install -e ".[dev]"
-pytest -q tests/test_smoke.py      # hoặc: zgpu check
+pytest -q tests                    # hoặc: zgpu check
 ```
 
-Smoke test chạy trên CPU với dữ liệu giả. Test bao gồm các lệnh cho agent với Colab CLI giả và ssh giả, các lần `zgpu run` đầy đủ trên backend local và SSH, bộ chuyển định dạng phát hiện vật thể, cùng agent và Ultralytics giả lập.
+Smoke test chạy trên CPU với dữ liệu giả. Test bao gồm các lệnh cho agent với Colab CLI giả, Kaggle CLI giả và ssh giả, các lần `zgpu run` đầy đủ trên backend local và SSH, bộ chuyển định dạng phát hiện vật thể, cùng agent và Ultralytics giả lập.
 
 ## Giấy phép
 

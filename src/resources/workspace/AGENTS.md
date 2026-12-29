@@ -10,6 +10,7 @@ on a remote GPU, wherever it is:
 |---|---|---|---|
 | `colab` (default) | a Google Colab runtime | `MyDrive/zgpu/<project>/code` | `MyDrive/zgpu/<project>/runs/<job>/` |
 | `gpu0`, `gpu1`, ... | a Host from the user's `~/.ssh/config` (or `targets:` in config) | `~/zgpu/projects/<project>/code` on that machine | `~/zgpu/projects/<project>/runs/<job>/` there; `zgpu sync` copies them to `./runs/<project>/` |
+| `kaggle` | Kaggle's free GPU, **one batch run per `exec`** (see below) | sent with every `exec` | `/kaggle/working` during the run; downloaded to `./runs/<project>/<job>/` when it ends |
 
 `<project>` is the folder name (or `project.name` in `config/experiment.yaml`). The default
 target comes from `bridge.target` in config or `$ZGPU_TARGET`. Only pass `-t` when the user
@@ -34,6 +35,23 @@ zgpu down [-t TARGET]                 # ALWAYS when you are done
 - Jobs get these environment variables: `ZGPU_RUN_DIR` (write ALL outputs here),
   `ZGPU_JOB_ID`, `ZGPU_CODE_DIR`, `ZGPU_PROJECT_DIR`, `ZGPU_DATA_DIR` (`<project>/data`).
 
+### `-t kaggle` works differently
+Kaggle keeps no runtime between commands. Each `zgpu exec -t kaggle "..."` starts a fresh machine
+that unpacks your code, runs that one command top to bottom and stops. So:
+- Put setup and training in ONE command: `zgpu exec -t kaggle --detach "pip install -q -r requirements.txt && python train.py"`.
+  Files from an earlier exec are not there; read them from a Kaggle Dataset or your own outputs.
+- `zgpu up -t kaggle` only checks the token and sets the GPU and the time limit per run (max 12 h);
+  `exec` does it by itself if needed. `push` only shows what will be sent.
+- Data: Kaggle Datasets / competitions under `kaggle:` in config or `exec -t kaggle --data owner/slug`,
+  read-only under `$ZGPU_DATA_DIR` (`/kaggle/input`). Print `ls -R $ZGPU_DATA_DIR | head` first: the
+  folder names are Kaggle's. The code goes inline (max 1 MB compressed): never put data or weights in it.
+- `logs -f` streams the live log; `status --json` gives `queued`/`running`/`done`/`failed` and the
+  weekly GPU quota left. Finished outputs land in `./runs/<project>/<job>/` (`zgpu sync -t kaggle`).
+- `kill` and `down` **cannot stop a running Kaggle run** (the Kaggle API has no cancel). Do not start
+  a run you are unsure about; it stops by itself at its time limit or the user cancels it on its page.
+- Use Kaggle only when the user asks for it (for example when Colab refuses a GPU). GPU time comes out
+  of the user's weekly Kaggle quota (about 30 h).
+
 ## Rules
 1. **Train remotely, never here.** Locally: edit code and run quick CPU checks on a small sample.
    Real training goes through `zgpu exec`.
@@ -54,7 +72,7 @@ zgpu down [-t TARGET]                 # ALWAYS when you are done
    `token.json`, client secrets or keys.
 8. **Honest evaluation.** Keep a held-out test split that you never tune on, and say which split a
    reported score comes from. For important results the user can re-score with the locked `zgpu eval`.
-9. **Do not change `bridge:`, `targets:`, `compute:` or `ssh:` in config.** Where a job runs and what it
+9. **Do not change `bridge:`, `targets:`, `kaggle:`, `compute:` or `ssh:` in config.** Where a job runs and what it
    costs is the user's choice.
 
 ## Optional: the prompt-driven pipeline (`zgpu run --prompt ...`)

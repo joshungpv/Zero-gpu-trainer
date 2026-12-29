@@ -29,7 +29,7 @@ Claude Code, agy and other coding agents are good at writing training code, but 
 - **One runtime per session.** `zgpu up` starts a Colab runtime and mounts Drive once. Every later command reuses it, so Google asks for Drive access once, not at every step.
 - **Code and models on Drive.** `zgpu push` copies the project to `MyDrive/zgpu/<project>/code`. Jobs run there and write to `MyDrive/zgpu/<project>/runs/<job>/`.
 - **Built for agents.** Detached jobs, `zgpu logs -f`, `zgpu status --json` with clear exit codes, and an `AGENTS.md` that tells the agent how to use all of it.
-- **One command set, many targets.** `-t colab` (default), `-t gpu0` for a Host in your `~/.ssh/config`, or a rented GPU machine. New platforms plug in as adapters; the commands stay the same.
+- **One command set, many targets.** `-t colab` (default), `-t kaggle` for Kaggle's free GPU, `-t gpu0` for a Host in your `~/.ssh/config`, or a rented GPU machine. New platforms plug in as adapters; the commands stay the same.
 - **No forgotten runtimes.** Every runtime has a cap (`--max-hours`) and stops by itself when it is reached.
 
 There is also an optional prompt-driven pipeline (`zgpu run --prompt ...`) that profiles a dataset, plans, tunes with Optuna and evaluates with fixed templates, for when you want a tuned classic model without writing code. See [the pipeline](#optional-the-prompt-driven-pipeline).
@@ -78,7 +78,7 @@ zgpu down                                            # stop the runtime
 
 Inside a job, these variables are set: `ZGPU_RUN_DIR` (write outputs here), `ZGPU_JOB_ID`, `ZGPU_CODE_DIR`, `ZGPU_PROJECT_DIR`, `ZGPU_DATA_DIR` (`<project>/data`).
 
-## Targets: Colab or your own machines
+## Targets: Colab, Kaggle or your own machines
 
 Every agent command takes `-t/--target`. Leave it out and the target is `colab`, or `bridge.target` from `config/experiment.yaml`, or `$ZGPU_TARGET`.
 
@@ -100,18 +100,44 @@ zgpu down -t gpu0          # stops jobs only; the machine stays on
 | `zgpu down` | stops the runtime and releases quota | stops zgpu's jobs; the machine stays on. **A rented machine keeps billing until you stop it at your provider.** |
 | Cap | `--max-hours` (default 3, max 24): the runtime stops | `--max-hours` (default `ssh.max_runtime_hours`, max 72): jobs are killed on the machine |
 
+### Kaggle (`-t kaggle`)
+
+Kaggle gives a free GPU (about 30 hours a week; T4 x2, P100 or L4) and an API to run code without opening a browser. It is a good fallback when Colab refuses a GPU, and for long runs that go in one go. It works differently from Colab: **every `zgpu exec -t kaggle` is one batch run.** zgpu pushes a new version of a private Kaggle script (`<you>/zgpu-<project>`) that unpacks your code, runs the command top to bottom, and stops. Nothing stays between two execs.
+
+```bash
+uv tool install kaggle                                   # the official Kaggle CLI (2.2 or newer)
+zgpu auth --kaggle-json ~/Downloads/kaggle.json          # kaggle.com > Settings > API
+zgpu up -t kaggle --gpu T4 --max-hours 3                 # checks the token; nothing runs yet
+zgpu exec -t kaggle --detach --data owner/my-dataset \
+  "pip install -q -r requirements.txt && python train.py"
+zgpu logs -t kaggle -f                                   # live log; outputs download when it ends
+zgpu status -t kaggle --json                             # queued / running / done / failed, GPU quota left
+zgpu sync -t kaggle                                      # download finished runs to ./runs/<project>/
+```
+
+| | `kaggle` |
+|---|---|
+| Code | sent inline with every exec (compressed, max `kaggle.max_code_mb`, 1 MB by default); `zgpu push` only shows what would go |
+| Data | Kaggle Datasets, competitions or models from `kaggle:` in config or `exec --data`, read-only under `/kaggle/input` (`$ZGPU_DATA_DIR`) |
+| Outputs | whatever the command writes to `$ZGPU_RUN_DIR` (`/kaggle/working`, up to 20 GB), downloaded to `./runs/<project>/<job>/` |
+| `zgpu up` | checks the CLI and your token, sets the GPU and the time limit per run; starts nothing |
+| `zgpu down` / `kill` | **cannot stop a running run**: the Kaggle API has no cancel. zgpu gives you the page where you cancel it |
+| Cap | `--max-hours` (default 3, max 12) is each run's time limit; Kaggle stops the run there |
+
+Things to know: GPU and internet access on Kaggle may need a phone-verified account (kaggle.com > Settings). Set `kaggle.internet: false` if your code needs no `pip install`. A new-style `KGAT_` API token also works: save it with `zgpu auth --kaggle-json <file>` and set `kaggle.username` in config.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `zgpu up [-t] [--gpu T4\|L4\|A100\|cpu] [--max-hours N]` | Start (or reuse) the runtime, mount Drive once |
+| `zgpu up [-t] [--gpu T4\|L4\|A100\|cpu] [--max-hours N]` | Start (or reuse) the runtime, mount Drive once (Kaggle: check the token, set GPU and time limit) |
 | `zgpu push [-t] [--delete]` | Copy the project (git files + untracked, `.gitignore` respected; files over 50 MB, `.env`, keys and tokens skipped) |
-| `zgpu exec [-t] "<cmd>" [--detach] [--push] [--cwd sub] [--name label]` | Run in the code folder; foreground returns the job's exit code |
+| `zgpu exec [-t] "<cmd>" [--detach] [--push] [--cwd sub] [--name label] [--data owner/slug]` | Run in the code folder; foreground returns the job's exit code (`--data`: Kaggle only) |
 | `zgpu logs [-t] [JOB] [-f] [-n 100]` | Show or follow a job's log (also saved as `runs/<job>/job.log`) |
 | `zgpu status [-t] [--json] [--offline]` | Runtime, minutes left, jobs, then the pipeline history |
 | `zgpu kill [-t] [JOB]` | Stop a job |
-| `zgpu sync [-t]` | ssh targets: copy `runs/` to `./runs/<project>/` |
-| `zgpu down [-t]` | Stop the runtime (Colab) or the jobs (ssh) |
+| `zgpu sync [-t]` | ssh and Kaggle targets: copy `runs/` to `./runs/<project>/` |
+| `zgpu down [-t]` | Stop the runtime (Colab) or the jobs (ssh); Kaggle runs can only be cancelled on kaggle.com |
 | `zgpu auth` | One-time login (Colab CLI + Drive access). `--check`, `--logout`, `--kaggle-json` |
 | `zgpu data fetch --url ... --drive ...` | Download a dataset straight into Drive on Colab: http(s), Google Drive, Hugging Face, Kaggle |
 | `zgpu init` / `zgpu check` | Create a workspace (config, `AGENTS.md`, `.gitignore`) / run syntax, config, login and smoke checks |
@@ -211,6 +237,7 @@ The Optuna study, best model and metrics stay in `~/zgpu/state/<project>/` on th
 Everything lives in `config/experiment.yaml`, a flat YAML file that people and agents can read and edit:
 
 - **Agent commands:** `bridge.target` (default target), `bridge.max_hours` (default Colab cap), `targets:` (named ssh machines).
+- **Kaggle:** `kaggle.gpu`, `kaggle.max_hours` (per run, max 12), `kaggle.internet`, `kaggle.datasets`, `kaggle.competitions`, `kaggle.models`, `kaggle.username`.
 - **Colab:** `colab.gpu`, `colab.gpu_fallbacks` (for example `[L4]`), `colab.alloc_retries`, `colab.session`.
 - **Pipeline budget:** `tuning.n_trials`, `tuning.timeout_minutes`, `tuning.target_score` (stop early), `colab.max_runtime_hours`.
 - **Pipeline backend:** `compute.backend: colab` or `ssh`, with `ssh:` (host, user, port, key_path, workdir, max_runtime_hours, sync_back, rclone_remote).
@@ -230,6 +257,7 @@ zgpu leaves these to you:
 
 - **A mounted Colab runtime sees your whole Google Drive,** so code an agent writes can read or delete anything in it. The safest setup is a separate Google account that only holds training data.
 - **On an ssh target, the agent has the full rights of that SSH user.** Use a dedicated user without sudo.
+- **A Kaggle run cannot be stopped from zgpu.** Once started it uses your weekly GPU quota until it ends or you cancel it on kaggle.com. Keep `kaggle.max_hours` short. The Kaggle script zgpu creates is private by default (`kaggle.private`).
 - **An agent's own evaluation code can leak** (for example, scoring on data it trained on). For results that matter, re-score them with the locked `zgpu eval`.
 
 ## FAQ
@@ -249,7 +277,8 @@ Colab has no runtime of that kind for you right now, usually because the free GP
 2. Wait a few hours and run the same command again.
 3. For tabular or text work, use a CPU runtime: `--gpu cpu`.
 4. With Colab Pro, try `--gpu L4`, or set `colab.gpu_fallbacks: [L4]`.
-5. Or run on your own machine: `-t gpu0`.
+5. Or run on Kaggle's free GPU: `-t kaggle` (see [Kaggle](#kaggle--t-kaggle)).
+6. Or run on your own machine: `-t gpu0`.
 </details>
 
 <details>
@@ -310,10 +339,10 @@ pip install google-colab-cli                                            # Colab 
 ```bash
 git clone https://github.com/joshungpv/Zero-gpu-trainer && cd Zero-gpu-trainer
 pip install -e ".[dev]"
-pytest -q tests/test_smoke.py      # or: zgpu check
+pytest -q tests                    # or: zgpu check
 ```
 
-The smoke tests run on CPU with fake data. They cover the agent commands against a fake Colab CLI and fake ssh, full `zgpu run` passes on the local and ssh backends, the detection format converters, and fake agents and Ultralytics.
+The smoke tests run on CPU with fake data. They cover the agent commands against a fake Colab CLI, a fake Kaggle CLI and fake ssh, full `zgpu run` passes on the local and ssh backends, the detection format converters, and fake agents and Ultralytics.
 
 ## License
 
