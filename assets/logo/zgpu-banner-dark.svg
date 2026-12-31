@@ -25,5 +25,5 @@
   <path d="M102 68l26-26 26 26" fill="none" stroke="#FDE68A" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <text x="208" y="104" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="60" font-weight="800" fill="#F1F5F9" letter-spacing="-1">zero-gpu-trainer</text>
-  <text x="210" y="148" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="500" fill="#94A3B8">zgpu · one prompt → the best model, trained on Colab</text>
+  <text x="210" y="148" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="500" fill="#94A3B8">zgpu · coding agents train on a GPU they don’t have</text>
 </svg>

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/zgpu-banner-en-dark.png">
-    <img alt="zero-gpu-trainer (zgpu)" src="assets/logo/zgpu-banner-en-light.png" width="640">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/zgpu-banner-agent-dark.png">
+    <img alt="zero-gpu-trainer (zgpu)" src="assets/logo/zgpu-banner-agent-light.png" width="640">
   </picture>
 </p>
 
