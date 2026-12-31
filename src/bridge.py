@@ -6,6 +6,8 @@ Every command takes --target (default: config `bridge.target`, else colab):
   kaggle           Kaggle's free GPU, one batch run per exec (see kaggle_target.py)
   gpu0, gpu1, ...  a Host from ~/.ssh/config (or `targets:` in config); code and outputs live
                    on that machine under <workdir>/projects/<project>/, `zgpu sync` copies outputs back
+  colab@NAME, kaggle@NAME   the same, with the account saved as profile NAME (see profiles.py)
+Several targets at once: `zgpu fan ...` (fleet.py).
 New platforms are added as another Target adapter; the commands stay the same.
 
   zgpu up [--gpu T4] [--max-hours 3]   start ONE runtime, mount Drive ONCE, keep it for the session
@@ -32,6 +34,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -163,12 +166,13 @@ class ColabTarget:
     kind = "colab"
     stops_machine = True
 
-    def __init__(self, cfg: dict):
-        self.cfg, self.name = cfg, "colab"
-        self.session = session_name(cfg)
+    def __init__(self, cfg: dict, profile: str | None = None):
+        self.cfg, self.profile = cfg, profile
+        self.name = f"colab@{profile}" if profile else "colab"
+        self.session = session_name(cfg) + (f"-{profile}" if profile else "")
 
     def client(self, gpu) -> ColabClient:
-        return make_client(self.cfg, session=self.session, gpu=gpu)
+        return make_client(self.cfg, session=self.session, gpu=gpu, profile=self.profile)
 
     def connect(self, client: ColabClient, st: dict) -> None:
         return None
@@ -219,6 +223,7 @@ class SshTarget:
 
     kind = "ssh"
     stops_machine = False
+    profile = None
 
     def __init__(self, cfg: dict, name: str, spec: dict):
         self.cfg, self.name = cfg, name
@@ -312,11 +317,35 @@ def default_target(cfg: dict) -> str:
     return os.environ.get("ZGPU_TARGET") or (cfg.get("bridge") or {}).get("target") or "colab"
 
 
-def resolve_target(cfg: dict, name: str | None = None):
-    name = (name or default_target(cfg)).strip()
+PROFILE_TARGET_RE = re.compile(r"^(colab|kaggle)@([A-Za-z0-9_-]{1,31})$")
+
+
+def split_target(spec: str | None, profile: str | None = None) -> tuple[str | None, str | None]:
+    """'colab@work' -> ('colab', 'work'). Only colab and kaggle take a profile; anything else
+    (gpu0, user@host:port) is returned as is. --profile and @NAME must agree when both are given."""
+    from .profiles import ProfileError, normalize
+
+    try:
+        profile = normalize(profile)
+        m = PROFILE_TARGET_RE.match(spec.strip()) if spec else None
+        if m:
+            named = normalize(m.group(2))
+            if profile and named != profile:
+                raise ColabError(f"Target '{spec}' and --profile {profile} name different accounts")
+            return m.group(1), named
+    except ProfileError as exc:
+        raise ColabError(str(exc))
+    return spec, profile
+
+
+def resolve_target(cfg: dict, name: str | None = None, profile: str | None = None):
+    name, profile = split_target((name or default_target(cfg)).strip(), profile)
     if name in {"colab", "local"}:
-        return ColabTarget(cfg)
+        _require_profile(profile)
+        return ColabTarget(cfg, profile)
     targets = cfg.get("targets") or {}
+    if profile and name != "kaggle":
+        raise ColabError(f"--profile is for colab and kaggle targets; '{name}' uses its own ssh login")
     if name == "kaggle" and name not in targets:
         raise ColabError("The kaggle target has its own bridge: use make_bridge()")
     if name in targets:
@@ -332,26 +361,58 @@ def resolve_target(cfg: dict, name: str | None = None):
                      "to config/experiment.yaml.")
 
 
+def _require_profile(profile: str | None) -> None:
+    from .profiles import exists
+
+    if profile and not exists(profile):
+        raise ColabError(f"No profile '{profile}'. Create it with `zgpu auth --profile {profile} --colab` "
+                         f"or `--kaggle-json FILE`; list them with `zgpu accounts`.")
+
+
 def is_kaggle(cfg: dict, name: str | None = None) -> bool:
-    return (name or default_target(cfg)).strip() == "kaggle" and "kaggle" not in (cfg.get("targets") or {})
+    base, _ = split_target((name or default_target(cfg)).strip())
+    return base == "kaggle" and "kaggle" not in (cfg.get("targets") or {})
 
 
 def make_bridge(cfg: dict, workspace: Path, session: str | None = None, project: str | None = None,
-                echo: Callable[[str], None] = print, target: str | None = None):
-    """Bridge for colab / ssh targets, KaggleBridge for `--target kaggle` (batch runs, same commands)."""
+                echo: Callable[[str], None] = print, target: str | None = None, profile: str | None = None):
+    """Bridge for colab / ssh targets, KaggleBridge for `--target kaggle` (batch runs, same commands).
+    target may carry a profile (colab@work, kaggle@team); profile= does the same."""
     if is_kaggle(cfg, target):
         from .kaggle_target import KaggleBridge
 
-        return KaggleBridge(cfg, workspace, project=project, echo=echo)
-    return Bridge(cfg, workspace, session=session, project=project, echo=echo, target=target)
+        _, prof = split_target((target or default_target(cfg)).strip(), profile)
+        _require_profile(prof)
+        return KaggleBridge(cfg, workspace, project=project, echo=echo, profile=prof)
+    return Bridge(cfg, workspace, session=session, project=project, echo=echo, target=target, profile=profile)
+
+
+def up_defaults(cfg: dict, b, gpu: str | None, max_hours: float | None) -> tuple[str | None, float, bool]:
+    """(accelerator or None for CPU, hours cap, gpu_explicit) for `zgpu up`, per target kind."""
+    kind = b.t.kind
+    default_gpu = (cfg.get("kaggle") or {}).get("gpu", "T4") if kind == "kaggle" else cfg["colab"].get("gpu")
+    choice = default_gpu if gpu is None else (None if gpu.lower() == "cpu" else gpu.upper())
+    if choice and str(choice).lower() == "cpu":
+        choice = None
+    if kind == "ssh":
+        choice = None
+    if max_hours is not None:
+        hours = float(max_hours)
+    elif kind == "colab":
+        hours = float((cfg.get("bridge") or {}).get("max_hours") or 3)
+    elif kind == "kaggle":
+        hours = float((cfg.get("kaggle") or {}).get("max_hours") or 3)
+    else:
+        hours = float(b.t.spec.get("max_runtime_hours") or 2)
+    return choice, hours, gpu is not None and kind == "colab"
 
 
 # ------------------------------------------------------------------ the bridge
 class Bridge:
     def __init__(self, cfg: dict, workspace: Path, session: str | None = None, project: str | None = None,
-                 echo: Callable[[str], None] = print, target: str | None = None):
+                 echo: Callable[[str], None] = print, target: str | None = None, profile: str | None = None):
         self.cfg, self.workspace, self.echo = cfg, workspace, echo
-        self.t = resolve_target(cfg, target)
+        self.t = resolve_target(cfg, target, profile)
         if session and self.t.kind == "colab":
             self.t.session = session
         self.session = self.t.session
@@ -449,6 +510,7 @@ class Bridge:
             self._connected = True
             jobs = self.st.get("jobs", []) if self.t.kind == "ssh" else []  # a server keeps its job folders
             self.st = {"session": self.session, "target": self.t.name, "kind": self.t.kind, "state": "up",
+                       "profile": self.t.profile,
                        "gpu": found_gpu, "backend": self.cfg["colab"]["backend"] if self.t.kind == "colab" else "ssh",
                        "started_at": _iso(_now()), "drive_mounted": False, "jobs": jobs,
                        "env_ready": self.t.kind == "ssh"}
@@ -503,7 +565,7 @@ class Bridge:
         log = state_path(self.session).with_suffix(".watchdog.log")
         with open(log, "a", encoding="utf-8") as fh:
             p = subprocess.Popen([sys.executable, "-m", f"{__package__}.bridge", "watchdog", self.session,
-                                  self.t.name, self.project],
+                                  self.t.name, self.project],  # t.name carries the profile (colab@work)
                                  stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                  start_new_session=True, env=env, cwd=str(self.workspace))
         self.st["watchdog_pid"] = p.pid
@@ -520,7 +582,7 @@ class Bridge:
     def down(self, reason: str = "user") -> None:
         if self.t.kind == "colab" and not self.is_local():
             try:
-                make_client(self.cfg, session=self.session, gpu=None).stop()
+                make_client(self.cfg, session=self.session, gpu=None, profile=self.t.profile).stop()
             except ColabError as exc:
                 self.echo(f"[zgpu] stop failed ({exc}); run `colab stop -s {self.session}`")
                 raise
@@ -584,7 +646,8 @@ class Bridge:
         return {"vm": f"{self.tmp}/zgpu_jobs/{job}", "run": f"{self.dirs['runs']}/{job}"}
 
     def exec(self, command: str, detach: bool = False, cwd: str | None = None, name: str | None = None,
-             on_line: Callable[[str], None] | None = None) -> dict:
+             on_line: Callable[[str], None] | None = None, env: dict | None = None) -> dict:
+        """env: extra variables for the job (zgpu fan sets ZGPU_SHARD_INDEX and friends)."""
         self.require_up()
         left = minutes_left(self.st) or 0
         if left < 1:
@@ -593,13 +656,15 @@ class Bridge:
         p = self._job_paths(job)
         q = shlex.quote
         workdir = self.dirs["code"] + (f"/{cwd.strip('/')}" if cwd else "")
-        env = {"ZGPU_JOB_ID": job, "ZGPU_RUN_DIR": p["run"], "ZGPU_PROJECT_DIR": self.dirs["root"],
-               "ZGPU_CODE_DIR": self.dirs["code"], "ZGPU_DATA_DIR": self.dirs["data"], "PYTHONUNBUFFERED": "1"}
+        extra = {str(k): str(v) for k, v in (env or {}).items() if re.match(r"^[A-Z_][A-Z0-9_]*$", str(k))}
+        env = {**extra, "ZGPU_JOB_ID": job, "ZGPU_RUN_DIR": p["run"], "ZGPU_PROJECT_DIR": self.dirs["root"],
+               "ZGPU_CODE_DIR": self.dirs["code"], "ZGPU_DATA_DIR": self.dirs["data"],
+               "ZGPU_SCRATCH_DIR": p["vm"] + "/scratch", "PYTHONUNBUFFERED": "1"}
         exports = " ".join(f"{k}={q(v)}" for k, v in env.items())
         limit = max(int(left * 60), 60)
         body = "\n".join([
             "#!/bin/bash",
-            f"mkdir -p {q(p['vm'])} {q(p['run'])}",
+            f"mkdir -p {q(p['vm'])} {q(p['run'])} {q(p['vm'] + '/scratch')}",
             f"cd {q(workdir)} || {{ echo 'zgpu: code folder {workdir} not found: run zgpu push' > {q(p['vm'])}/job.log;"
             f" echo 2 > {q(p['vm'])}/job.rc; cp {q(p['vm'])}/job.log {q(p['vm'])}/job.rc {q(p['run'])}/; exit 2; }}",
             f"export {exports}",
@@ -733,7 +798,8 @@ class Bridge:
                 else:
                     j["state"] = f[0]
         return {
-            "target": {"name": self.t.name, "kind": self.t.kind, "stops_machine": self.t.stops_machine},
+            "target": {"name": self.t.name, "kind": self.t.kind, "stops_machine": self.t.stops_machine,
+                       **({"profile": self.t.profile} if self.t.profile else {})},
             "runtime": {"session": self.session, "state": "up" if up else "down", "gpu": self.st.get("gpu"),
                         "gpu_usage": gpu_line, "started_at": self.st.get("started_at"),
                         "deadline": self.st.get("deadline"), "minutes_left": minutes_left(self.st) if up else None,
@@ -746,6 +812,31 @@ class Bridge:
         }
 
 
+    # ---------------------------------------------------------- one job's outputs to this computer
+    def fetch_job(self, job: str, dest: Path) -> Path:
+        """Copy runs/<job>/ (job.log, models, optuna DB, predictions) into dest/. Needs the runtime up."""
+        self.require_up()
+        dest.mkdir(parents=True, exist_ok=True)
+        run = self._job_paths(job)["run"]
+        if self.t.kind == "ssh":
+            if self.client.pull(run, dest) is None:
+                raise ColabError(f"Could not copy {run} from {self.t.name}")
+            return dest
+        if self.is_local():
+            shutil.copytree(run, dest, dirs_exist_ok=True)
+            return dest
+        q = shlex.quote
+        tarball = f"{self.tmp}/zgpu_jobs/{job}-out.tar.gz"
+        rc, out = self.sh(f"tar -czf {q(tarball)} -C {q(run)} . && echo ZGPU_TAR_OK", timeout_s=1800)
+        if rc != 0 or "ZGPU_TAR_OK" not in out:
+            raise ColabError(f"Could not pack {run} on the runtime: {out[-300:]}")
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "out.tar.gz"
+            self.client.download(tarball, local)
+            _safe_extract(local, dest)
+        self.sh(f"rm -f {q(tarball)}")
+        return dest
+
     # ---------------------------------------------------------- sync
     def sync(self, dest: Path) -> Path | None:
         """ssh targets: copy <project>/runs/ to a local folder. Colab: outputs are already on Drive."""
@@ -753,6 +844,17 @@ class Bridge:
             return None
         self.require_up()
         return self.client.pull(self.dirs["runs"], dest)
+
+
+def _safe_extract(tarball: Path, dest: Path) -> None:
+    with tarfile.open(tarball, "r:gz") as tar:
+        for m in tar.getmembers():
+            if m.name.startswith("/") or ".." in m.name.split("/") or not (m.isfile() or m.isdir()):
+                raise ColabError(f"unsafe path in downloaded outputs: {m.name}")
+        try:
+            tar.extractall(dest, filter="data")
+        except TypeError:  # Python without tar filters
+            tar.extractall(dest)
 
 
 # ------------------------------------------------------------------ helpers used by the older flows

@@ -30,6 +30,7 @@ Claude Code, agy và các agent lập trình khác viết code huấn luyện r�
 - **Code và model nằm trên Drive.** `zgpu push` chép dự án lên `MyDrive/zgpu/<dự án>/code`. Job chạy ở đó và ghi kết quả vào `MyDrive/zgpu/<dự án>/runs/<job>/`.
 - **Làm cho agent dùng.** Job chạy nền, `zgpu logs -f`, `zgpu status --json` với mã thoát rõ ràng, và `AGENTS.md` hướng dẫn agent dùng tất cả những lệnh này.
 - **Một bộ lệnh, nhiều nơi chạy.** `-t colab` (mặc định), `-t kaggle` cho GPU miễn phí của Kaggle, `-t gpu0` cho một Host trong `~/.ssh/config` của bạn, hoặc một máy GPU thuê. Nền tảng mới được thêm bằng một adapter, còn lệnh giữ nguyên.
+- **Nhiều nơi cùng lúc.** `zgpu fan` chia một lần tinh chỉnh hoặc inference ra Colab, Kaggle và máy của bạn, rồi gộp trial Optuna và kết quả dự đoán về một chỗ.
 - **Không quên tắt runtime.** Mỗi runtime có trần giờ chạy (`--max-hours`) và tự tắt khi tới trần.
 
 Ngoài ra còn có luồng chạy bằng prompt (`zgpu run --prompt ...`): đọc hồ sơ dữ liệu, lập kế hoạch, tinh chỉnh bằng Optuna và đánh giá bằng template cố định, khi bạn muốn có một model truyền thống đã tinh chỉnh mà không phải viết code. Xem [luồng chạy bằng prompt](#tuỳ-chọn-luồng-chạy-bằng-prompt).
@@ -126,6 +127,42 @@ zgpu sync -t kaggle                                      # tải các lượt đ
 
 Cần biết: GPU và mạng internet trên Kaggle có thể đòi tài khoản đã xác minh số điện thoại (kaggle.com > Settings). Nếu code không cần `pip install`, đặt `kaggle.internet: false`. Token kiểu mới `KGAT_` cũng dùng được: lưu bằng `zgpu auth --kaggle-json <file>` và đặt `kaggle.username` trong config.
 
+## Nhiều GPU cùng lúc: `zgpu fan`
+
+`zgpu fan` chạy một lệnh trên nhiều nơi cùng lúc: Colab, Kaggle, máy SSH của bạn, máy GPU thuê. Mỗi job biết phần việc nào là của mình, và `gather` gom mọi kết quả về một chỗ trên máy bạn.
+
+```bash
+zgpu fan up -t colab,kaggle,gpu0 --gpu T4 --max-hours 3   # bật mọi nơi (mỗi nơi giữ trần giờ riêng)
+zgpu fan push                                             # gửi code tới tất cả
+zgpu fan exec --detach --trials 60 "python tune.py"       # mỗi nơi một job, 60 trial chia 20/20/20
+zgpu fan status                                           # mọi nơi và mọi phần trong một bảng
+zgpu fan logs -f                                          # mọi log, mỗi dòng ghi tên nơi chạy ở đầu
+zgpu fan gather                                           # kết quả + MỘT study Optuna đã gộp -> ./runs/<dự án>/fan/<run>/
+zgpu fan down
+```
+
+Mỗi job nhận `ZGPU_SHARD_INDEX` (0..N-1), `ZGPU_SHARD_COUNT` (N), `ZGPU_WORKER`, `ZGPU_FLEET_RUN`, `ZGPU_TRIALS` (phần trial của nó trong `--trials`) và `ZGPU_SCRATCH_DIR` (ổ đĩa cục bộ nhanh). `--env KEY=VALUE` thêm biến của bạn.
+
+- **Tìm siêu tham số:** mỗi nơi chạy một study Optuna riêng trong file SQLite riêng (trên ổ cục bộ, chép vào `$ZGPU_RUN_DIR` sau mỗi trial). zgpu không bao giờ cho hai máy cùng ghi một file SQLite, vì khoá của SQLite không hoạt động qua Google Drive hay giữa các máy. `zgpu fan gather` chép mọi study về và gộp các trial đã xong vào một file `merged/optuna.db`, mỗi trial ghi rõ nó đến từ nơi nào, rồi in trial tốt nhất (`optuna-dashboard sqlite:///.../merged/optuna.db` cho xem tất cả).
+- **Inference hoặc job theo lô:** mỗi job xử lý khối dữ liệu của mình (`start, end = n*i//k, n*(i+1)//k`) và ghi ra cùng một tên file. `zgpu fan gather --concat predictions.csv` nối các file csv, tsv, jsonl, ndjson, txt và parquet theo thứ tự phần. Nếu một phần lỗi hoặc một nơi hết hạn mức, `zgpu fan retry RUN --shard 2 -t gpu0` chạy lại phần đó, ở nơi cũ hoặc nơi khác.
+- `fan status --json` và `fan gather --json` cho agent thấy toàn cảnh trong một lệnh. `gather` thoát với mã 1 và chỉ ra phần còn thiếu khi kết quả chưa đủ.
+
+### Profile tài khoản
+
+Profile giúp tách riêng những tài khoản dùng cho mục đích khác nhau, ví dụ tài khoản Google của công ty có gói Colab do công ty trả tiền, dùng cho việc của công ty, bên cạnh tài khoản cá nhân của bạn. Lưu nó một lần thành profile rồi gọi bằng `colab@TÊN` hoặc `kaggle@TÊN`:
+
+```bash
+zgpu auth --profile work --colab                 # đăng nhập tài khoản Google thứ hai (qua gcloud), chỉ lưu trong profile đó
+zgpu auth --profile team --kaggle-json ~/Downloads/team-kaggle.json
+zgpu accounts                                    # liệt kê profile (không hiện bí mật)
+zgpu fan up -t colab,colab@work,kaggle@team,gpu0
+zgpu up -t colab@work                            # lệnh một nơi cũng nhận profile (hoặc --profile work)
+```
+
+Profile nằm trong `~/.zgpu/profiles/<tên>/` (quyền 0700; token 0600 hoặc trong keyring của hệ điều hành). Với Colab, tài khoản thứ hai đi qua chế độ `--auth adc` của Colab CLI, có file đăng nhập riêng và danh sách phiên riêng, nên không đụng tới đăng nhập mặc định của bạn; `--adc-file FILE` dùng một file đăng nhập Google sẵn có thay cho gcloud. Khi Colab xin quyền mount Drive, hãy mở link trong trình duyệt đang đăng nhập đúng tài khoản Google của profile đó.
+
+**Profile không phải cách để có thêm GPU, dù miễn phí hay trả phí.** FAQ của Colab cấm dùng nhiều tài khoản để vượt giới hạn truy cập hoặc tài nguyên, trên mọi runtime kể cả gói trả phí, còn Kaggle chỉ cho mỗi người một tài khoản. Vi phạm có thể khiến mọi tài khoản liên quan bị khoá. Cũng đừng chạy tài khoản của người khác từ máy bạn: trong một nhóm, mỗi người chạy zgpu bằng tài khoản của mình, với phần việc của mình. zgpu từ chối một nơi chạy xuất hiện hai lần trong một lần chia việc, và từ chối lưu cùng một tài khoản Kaggle dưới hai profile. Muốn thêm sức tính, hãy mua thêm compute unit hoặc lên Pro+ trên chính tài khoản Colab của bạn, hoặc thêm máy bạn thuê hoặc sở hữu (`gpu1`, `user@host`).
+
 ## Các lệnh
 
 | Lệnh | Việc |
@@ -138,7 +175,9 @@ Cần biết: GPU và mạng internet trên Kaggle có thể đòi tài khoản 
 | `zgpu kill [-t] [JOB]` | Dừng một job |
 | `zgpu sync [-t]` | Máy SSH và Kaggle: chép `runs/` về `./runs/<dự án>/` |
 | `zgpu down [-t]` | Tắt runtime (Colab) hoặc dừng job (SSH); lượt chạy Kaggle chỉ huỷ được trên kaggle.com |
-| `zgpu auth` | Đăng nhập một lần (Colab CLI + quyền Drive). `--check`, `--logout`, `--kaggle-json` |
+| `zgpu auth` | Đăng nhập một lần (Colab CLI + quyền Drive). `--check`, `--logout`, `--kaggle-json`; `--profile TÊN --colab / --kaggle-json` cho tài khoản khác |
+| `zgpu accounts [remove TÊN]` | Liệt kê hoặc xoá profile tài khoản (`colab@TÊN`, `kaggle@TÊN`) |
+| `zgpu fan up\|push\|exec\|status\|logs\|kill\|retry\|gather\|down` | Nhiều nơi chạy cùng lúc (xem [ở trên](#nhiều-gpu-cùng-lúc-zgpu-fan)) |
 | `zgpu data fetch --url ... --drive ...` | Tải dữ liệu thẳng vào Drive qua Colab: http(s), Google Drive, Hugging Face, Kaggle |
 | `zgpu init` / `zgpu check` | Tạo thư mục làm việc (config, `AGENTS.md`, `.gitignore`) / kiểm cú pháp, config, đăng nhập và smoke test |
 | `zgpu run`, `zgpu watch`, `zgpu profile`, `zgpu remote ...` | Luồng chạy bằng prompt (bên dưới) |

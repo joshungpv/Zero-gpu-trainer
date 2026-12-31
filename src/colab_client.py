@@ -159,25 +159,35 @@ class ColabClient:
 
 class ColabCliClient(ColabClient):
     def __init__(self, session: str, gpu: str | None = None, binary: str | None = None,
-                 use_adc: bool = False):
+                 use_adc: bool = False, profile: str | None = None):
         super().__init__(session, gpu)
         self.binary = binary or shutil.which(os.environ.get("ZGPU_COLAB_BIN", "colab"))
         if not self.binary:
             raise ColabError("Colab CLI not found. Install: pip install google-colab-cli, then `zgpu auth`.")
         # google-colab-cli 0.8.1 defaults to --auth oauth2; pass it explicitly so a changed default
         # in a later release does not silently switch strategies.
-        self.prefix = [self.binary, "--auth", "adc" if use_adc else "oauth2"]
+        self.profile = profile
+        self.env: dict | None = None
+        if profile:  # a second Google account: its own ADC login and its own session list
+            from .profiles import colab_cli_options
+
+            opts, extra = colab_cli_options(profile)
+            self.prefix = [self.binary, *opts]
+            self.env = {**os.environ, **extra}
+        else:
+            self.prefix = [self.binary, "--auth", "adc" if use_adc else "oauth2"]
 
     def _run(self, args: list[str], capture: bool = True, check: bool = True,
              timeout: float | None = None) -> subprocess.CompletedProcess:
         # Captured calls get stdin=/dev/null: if the login expired, colab fails fast instead of
         # silently waiting for an authorization code the user cannot see.
         r = subprocess.run(self.prefix + args, text=True, capture_output=capture, timeout=timeout,
-                           stdin=subprocess.DEVNULL if capture else None)
+                           stdin=subprocess.DEVNULL if capture else None, env=self.env)
         if check and r.returncode != 0:
             msg = (r.stderr or r.stdout or "").strip() if capture else ""
             if "authorization code" in msg.lower() or "EOFError" in msg:
-                msg = "Colab login missing or expired: run `zgpu auth`."
+                msg = "Colab login missing or expired: run `zgpu auth" + (
+                    f" --profile {self.profile} --colab`." if self.profile else "`.")
             raise ColabError(f"`colab {' '.join(args[:2])}` failed (exit {r.returncode}). {msg[-800:]}")
         return r
 
@@ -225,6 +235,10 @@ class ColabCliClient(ColabClient):
     def upload(self, local: Path, remote: str) -> None:
         self._run(["upload", "-s", self.session, str(local), remote])
 
+    def download(self, remote: str, local: Path) -> None:
+        Path(local).parent.mkdir(parents=True, exist_ok=True)
+        self._run(["download", "-s", self.session, remote, str(local)], timeout=3600)
+
     def mount_drive(self) -> None:
         # Interactive on purpose: the first mount may print a consent link and wait for Enter.
         if self.drive_mounted:
@@ -243,7 +257,7 @@ class ColabCliClient(ColabClient):
         try:
             args = self.prefix + ["exec", "-s", self.session, "-f", script, "--timeout", "0"]
             p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                 stdin=subprocess.DEVNULL)  # never wait on a hidden login prompt
+                                 stdin=subprocess.DEVNULL, env=self.env)  # never wait on a hidden login prompt
             assert p.stdout is not None
             deadline = time.time() + timeout_s + 300 if timeout_s else None
             for line in p.stdout:
@@ -282,6 +296,11 @@ class LocalClient(ColabClient):
         shutil.copy2(local, remote)
         self.log.append(f"upload {remote}")
 
+    def download(self, remote: str, local: Path) -> None:
+        Path(local).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(remote, local)
+        self.log.append(f"download {remote}")
+
     def mount_drive(self) -> None:
         self.log.append("mount_drive")
 
@@ -309,7 +328,8 @@ def compute_backend(cfg: dict) -> str:
     return (cfg.get("compute") or {}).get("backend") or "colab"
 
 
-def make_client(cfg: dict, session: str | None = None, gpu: str | None | bool = True) -> ColabClient:
+def make_client(cfg: dict, session: str | None = None, gpu: str | None | bool = True,
+                profile: str | None = None) -> ColabClient:
     if compute_backend(cfg) == "ssh":
         from .ssh_client import SshClient
 
@@ -322,7 +342,7 @@ def make_client(cfg: dict, session: str | None = None, gpu: str | None | bool = 
     from .auth import load_state
 
     use_adc = load_state().get("colab", {}).get("auth_mode") == "adc"
-    client = ColabCliClient(name, the_gpu, use_adc=use_adc)
+    client = ColabCliClient(name, the_gpu, use_adc=use_adc, profile=profile)
     if gpu is True:  # fallbacks only for the GPU runtime, not the short CPU helper runtimes
         client.gpu_fallbacks = [g for g in (colab.get("gpu_fallbacks") or [])]
     client.alloc_retries = int(colab.get("alloc_retries", 2))
