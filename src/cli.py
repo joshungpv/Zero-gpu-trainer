@@ -1,4 +1,9 @@
-"""zgpu: one-time auth, then one command from prompt + Drive folder to best_model."""
+"""zgpu: one command set for coding agents to run their own training code on a remote GPU.
+
+Agent bridge: auth once, then up / push / exec / logs / status / down on any target
+(colab, kaggle, an SSH host) and `zgpu fan` for several at once.
+Optional prompt pipeline: `zgpu run --prompt ... --drive ...` goes from a prompt + Drive folder to best_model.
+"""
 from __future__ import annotations
 
 import csv
@@ -21,14 +26,16 @@ from .config import (CONFIG_PATH, HISTORY_PATH, LOGS_DIR, PACKAGE_DIR, RESOURCES
                      SPEC_PATH, WORKSPACE, ConfigError, load_config, save_config, validate_config)
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
-                  help="zero-gpu-trainer: train/tune classic ML models on Google Colab, zero local GPU.")
+                  help="zgpu: one command set for coding agents to train on a GPU they don't have "
+                       "(Google Colab, Kaggle or your SSH machines), with code and models on Google Drive. "
+                       "The optional prompt pipeline (`zgpu run --prompt`) tunes classic models from templates.")
 colab_app = typer.Typer(no_args_is_help=True, help="Control the Colab runtime directly.")
-app.add_typer(colab_app, name="colab")
+app.add_typer(colab_app, name="colab", rich_help_panel="Setup")
 data_app = typer.Typer(no_args_is_help=True, help="Get datasets into Google Drive (via Colab, not your machine).")
-app.add_typer(data_app, name="data")
+app.add_typer(data_app, name="data", rich_help_panel="Setup")
 remote_app = typer.Typer(no_args_is_help=True,
                          help="Control the configured compute backend (Colab runtime or SSH machine).")
-app.add_typer(remote_app, name="remote")
+app.add_typer(remote_app, name="remote", rich_help_panel="Setup")
 
 _T = typer.Option(None, "--target", "-t", help="colab (default) | kaggle | an ssh Host such as gpu0 | "
                   "user@host[:port] (default: bridge.target in config or $ZGPU_TARGET).")
@@ -109,7 +116,7 @@ def is_ssh(cfg: dict) -> bool:
 
 
 # ================================================================== auth
-@app.command()
+@app.command(rich_help_panel="Setup")
 def auth(
     check: bool = typer.Option(False, "--check", help="Only verify the saved setup (no browser)."),
     drive_backend: Optional[str] = typer.Option(None, help="colab | local | api (asked if omitted)."),
@@ -255,7 +262,7 @@ def init_workspace(target: Path, force: bool = False) -> list[str]:
     return created
 
 
-@app.command()
+@app.command(rich_help_panel="Setup")
 def init(
     directory: Path = typer.Argument(Path("."), help="Folder to set up as a zgpu workspace."),
     force: bool = typer.Option(False, help="Overwrite existing files."),
@@ -348,7 +355,7 @@ def _has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
-@app.command()
+@app.command(rich_help_panel="Setup")
 def check(
     config: Optional[Path] = typer.Option(None, help="Config file (default config/experiment.yaml)."),
     strict: bool = typer.Option(False, help="Fail (not warn) when auth/Colab CLI is not ready."),
@@ -359,7 +366,7 @@ def check(
 
 
 # ================================================================== remote-side steps
-@app.command()
+@app.command(rich_help_panel="Prompt pipeline (optional)")
 def tune(
     config: Optional[Path] = typer.Option(None),
     data_dir: Optional[str] = typer.Option(None, help="Default paths.local_data"),
@@ -372,7 +379,7 @@ def tune(
     echo(json.dumps(summary, indent=2))
 
 
-@app.command(name="eval")
+@app.command(name="eval", rich_help_panel="Prompt pipeline (optional)")
 def eval_cmd(
     config: Optional[Path] = typer.Option(None),
     data_dir: Optional[str] = typer.Option(None),
@@ -386,7 +393,7 @@ def eval_cmd(
     echo(RESULT_MARKER + json.dumps(result, ensure_ascii=False, default=str))
 
 
-@app.command()
+@app.command(rich_help_panel="Prompt pipeline (optional)")
 def train(config: Optional[Path] = typer.Option(None), data_dir: Optional[str] = typer.Option(None)):
     """One baseline fit with fixed params (no tuning)."""
     from .train import train_once
@@ -511,7 +518,7 @@ def _folder_id_from_path(service, path: str) -> str:
     return fid
 
 
-@app.command()
+@app.command(rich_help_panel="Prompt pipeline (optional)")
 def profile(
     drive: str = typer.Option(..., "--drive", help="Drive path (MyDrive/...), folder ID/URL, or a local folder."),
     prompt: str = typer.Option("", "--prompt"),
@@ -522,7 +529,7 @@ def profile(
     echo(json.dumps(prof, indent=2, ensure_ascii=False, default=str))
 
 
-@app.command()
+@app.command(rich_help_panel="Prompt pipeline (optional)")
 def run(
     prompt: str = typer.Option(..., "--prompt", "-p", help="Describe the ML problem in plain language."),
     drive: Optional[str] = typer.Option(None, "--drive", "-d",
@@ -1548,7 +1555,7 @@ def fan_down(config: Optional[Path] = typer.Option(None), project: Optional[str]
 # ================================================================== account profiles
 accounts_app = typer.Typer(help="Account profiles for colab@NAME / kaggle@NAME (create with `zgpu auth --profile`).",
                            invoke_without_command=True)
-app.add_typer(accounts_app, name="accounts")
+app.add_typer(accounts_app, name="accounts", rich_help_panel="Setup")
 
 
 @accounts_app.callback()
@@ -1730,7 +1737,7 @@ def render_watch(state: dict, lines: list[str], runtime: str | None, tail: int =
                  Panel(log, title="logs/run.log (tail)"))
 
 
-@app.command()
+@app.command(rich_help_panel="Prompt pipeline (optional)")
 def watch(
     interval: float = typer.Option(2.0, help="Seconds between screen refreshes."),
     colab_every: float = typer.Option(30.0, help="Seconds between runtime/machine status calls (0 = never)."),
@@ -1784,7 +1791,7 @@ def watch(
         pass
 
 # ================================================================== update
-@app.command()
+@app.command(rich_help_panel="Setup")
 def update(
     check: bool = typer.Option(False, "--check", help="Only report whether a newer version exists "
                                "(exit 0 = up to date, 3 = update available, 1 = could not check)."),
