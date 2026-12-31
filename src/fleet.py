@@ -143,7 +143,7 @@ class Fleet:
             wid = f"{base}@{prof}" if prof else str(base)
             if wid in seen:
                 raise ColabError(f"Target '{wid}' is listed twice. Each target runs once per fan-out; "
-                                 "add more machines or accounts you are allowed to use instead.")
+                                 "add more machines you rent or own instead.")
             seen.add(wid)
             self.bridge(wid)  # unknown target / missing profile -> ColabError now, not halfway through
             canon.append(wid)

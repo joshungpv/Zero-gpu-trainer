@@ -1,5 +1,5 @@
-"""Account profiles: one profile per account you are allowed to use (yours, a teammate's own account
-used with their consent, a paid Colab plan), so several targets can run at the same time.
+"""Account profiles: keep your accounts for different purposes apart (for example a work account whose
+Colab plan your company pays for, next to your personal one).
 
   ~/.zgpu/profiles/<name>/profile.json     what was set up (no secrets), 0600
   ~/.zgpu/profiles/<name>/kaggle.json      Kaggle token if no OS keyring (keyring user kaggle_json@<name>)
@@ -12,8 +12,9 @@ Colab: google-colab-cli keeps ONE OAuth token in the keyring, so a second Google
 its `--auth adc` mode with GOOGLE_APPLICATION_CREDENTIALS pointing at that profile's file, and its own
 `--config` session file. zgpu only passes these to the `colab` command; it never reads the token.
 
-Not for: making extra free accounts to get more free GPU. Kaggle allows one account per person and
-Colab's terms forbid getting around usage limits; zgpu refuses to save the same Kaggle account twice.
+Not for: more GPU from extra or other people's accounts, free or paid. Colab's FAQ forbids using
+multiple accounts to work around resource limits on every runtime; Kaggle allows one account per
+person. zgpu refuses to save the same Kaggle account twice.
 """
 from __future__ import annotations
 

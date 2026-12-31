@@ -85,8 +85,10 @@ and `ZGPU_SCRATCH_DIR` (fast local disk on that machine, not kept). `--env KEY=V
 - `gather` copies from live targets: run it before `fan down` (Kaggle runs only after they end).
   It exits 1 and says which shard is missing or failed; fix it with `fan retry`, not by hand.
 - Profiles are the user's business: never create accounts, never add a profile, and never suggest
-  using extra accounts to get more free GPU (Kaggle allows one account per person; Colab's terms
-  forbid getting around its limits). zgpu refuses the same target or the same Kaggle account twice.
+  extra accounts or other people's accounts to get more GPU, free or paid (Colab forbids using
+  multiple accounts to work around resource limits, on every plan; Kaggle allows one account per
+  person). For more compute: compute units or Pro+ on the user's own Colab account, or more machines.
+  zgpu refuses the same target or the same Kaggle account twice.
 
 ## Rules
 1. **Train remotely, never here.** Locally: edit code and run quick CPU checks on a small sample.

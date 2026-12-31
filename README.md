@@ -149,7 +149,7 @@ Every job gets `ZGPU_SHARD_INDEX` (0..N-1), `ZGPU_SHARD_COUNT` (N), `ZGPU_WORKER
 
 ### Account profiles
 
-To use a second account that you are allowed to use (your Colab Pro account next to your free one, a teammate's own Kaggle account that they let you run on), save it once as a profile and use it as `colab@NAME` or `kaggle@NAME`:
+Profiles keep accounts that serve different purposes apart, for example a work Google account whose Colab plan your company pays for, used for that work, next to your personal one. Save it once as a profile and use it as `colab@NAME` or `kaggle@NAME`:
 
 ```bash
 zgpu auth --profile work --colab                 # signs in a second Google account (gcloud), kept only in that profile
@@ -161,7 +161,7 @@ zgpu up -t colab@work                            # single-target commands take p
 
 Profiles live in `~/.zgpu/profiles/<name>/` (0700; tokens 0600 or in the OS keyring). For Colab, a second account goes through the Colab CLI's `--auth adc` mode with its own login file and its own session list, so it never touches your default login; `--adc-file FILE` uses an existing Google user login instead of gcloud. When Colab asks to mount Drive, open the link while signed in to that profile's Google account.
 
-**Profiles are not a way to get more free GPU.** Kaggle allows one account per person, and Colab's terms forbid working around its usage limits; extra accounts made for that can get every account banned. zgpu refuses the same target twice in a fan-out and the same Kaggle account under two profiles. For more GPUs, add machines you rent or own (`gpu1`, `user@host`) or a paid plan.
+**Profiles are not a way to get more GPU, free or paid.** Colab's FAQ forbids using multiple accounts to work around access or resource usage restrictions, on every runtime including paid plans, and Kaggle allows one account per person. Breaking this can get every account involved banned. Do not run other people's accounts from your machine either: in a team, each person runs zgpu with their own account on their own part of the work. zgpu refuses the same target twice in a fan-out and the same Kaggle account under two profiles. For more compute, buy more compute units or Pro+ on your own Colab account, or add machines you rent or own (`gpu1`, `user@host`).
 
 ## Commands
 

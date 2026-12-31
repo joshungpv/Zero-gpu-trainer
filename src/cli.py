@@ -207,8 +207,9 @@ def _auth_profile(name: str, kaggle_json: Optional[str], colab: bool, adc_file: 
         echo(f"zgpu: {exc}")
         raise typer.Exit(2)
     if ok:
-        echo("Only use accounts that are yours or that you are allowed to use. Kaggle allows one account per "
-             "person, and Colab's terms forbid working around usage limits with extra accounts.")
+        echo("Use profiles to keep your own accounts for different purposes apart, not to add up limits: "
+             "Colab forbids using multiple accounts to work around resource limits (paid plans too), "
+             "and Kaggle allows one account per person.")
     raise typer.Exit(0 if ok else 1)
 
 

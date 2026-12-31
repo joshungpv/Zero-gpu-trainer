@@ -149,7 +149,7 @@ Mỗi job nhận `ZGPU_SHARD_INDEX` (0..N-1), `ZGPU_SHARD_COUNT` (N), `ZGPU_WORK
 
 ### Profile tài khoản
 
-Để dùng thêm một tài khoản mà bạn được phép dùng (tài khoản Colab Pro bên cạnh tài khoản miễn phí, tài khoản Kaggle riêng của đồng đội khi họ đồng ý cho bạn chạy), lưu nó một lần thành profile rồi gọi bằng `colab@TÊN` hoặc `kaggle@TÊN`:
+Profile giúp tách riêng những tài khoản dùng cho mục đích khác nhau, ví dụ tài khoản Google của công ty có gói Colab do công ty trả tiền, dùng cho việc của công ty, bên cạnh tài khoản cá nhân của bạn. Lưu nó một lần thành profile rồi gọi bằng `colab@TÊN` hoặc `kaggle@TÊN`:
 
 ```bash
 zgpu auth --profile work --colab                 # đăng nhập tài khoản Google thứ hai (qua gcloud), chỉ lưu trong profile đó
@@ -161,7 +161,7 @@ zgpu up -t colab@work                            # lệnh một nơi cũng nhậ
 
 Profile nằm trong `~/.zgpu/profiles/<tên>/` (quyền 0700; token 0600 hoặc trong keyring của hệ điều hành). Với Colab, tài khoản thứ hai đi qua chế độ `--auth adc` của Colab CLI, có file đăng nhập riêng và danh sách phiên riêng, nên không đụng tới đăng nhập mặc định của bạn; `--adc-file FILE` dùng một file đăng nhập Google sẵn có thay cho gcloud. Khi Colab xin quyền mount Drive, hãy mở link trong trình duyệt đang đăng nhập đúng tài khoản Google của profile đó.
 
-**Profile không phải cách để lấy thêm GPU miễn phí.** Kaggle chỉ cho mỗi người một tài khoản, còn điều khoản của Colab cấm lách giới hạn sử dụng; lập thêm tài khoản để làm vậy có thể khiến mọi tài khoản bị khoá. zgpu từ chối một nơi chạy xuất hiện hai lần trong một lần chia việc, và từ chối lưu cùng một tài khoản Kaggle dưới hai profile. Muốn thêm GPU, hãy thêm máy bạn thuê hoặc sở hữu (`gpu1`, `user@host`) hoặc gói trả phí.
+**Profile không phải cách để có thêm GPU, dù miễn phí hay trả phí.** FAQ của Colab cấm dùng nhiều tài khoản để vượt giới hạn truy cập hoặc tài nguyên, trên mọi runtime kể cả gói trả phí, còn Kaggle chỉ cho mỗi người một tài khoản. Vi phạm có thể khiến mọi tài khoản liên quan bị khoá. Cũng đừng chạy tài khoản của người khác từ máy bạn: trong một nhóm, mỗi người chạy zgpu bằng tài khoản của mình, với phần việc của mình. zgpu từ chối một nơi chạy xuất hiện hai lần trong một lần chia việc, và từ chối lưu cùng một tài khoản Kaggle dưới hai profile. Muốn thêm sức tính, hãy mua thêm compute unit hoặc lên Pro+ trên chính tài khoản Colab của bạn, hoặc thêm máy bạn thuê hoặc sở hữu (`gpu1`, `user@host`).
 
 ## Các lệnh
 
