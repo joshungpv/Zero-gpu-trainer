@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "zero-gpu-trainer"
 dynamic = ["version"]
-description = "Train and tune classic ML models on Google Colab from one prompt, with zero local GPU (CLI: zgpu)."
+description = "CLI bridge that lets coding agents (Claude Code, agy) train ML models on Google Colab, Kaggle or SSH GPU servers, no local GPU (CLI: zgpu)."
+keywords = ["coding-agents", "claude-code", "google-colab", "kaggle", "gpu", "ssh", "google-drive", "machine-learning", "optuna", "cli"]
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
