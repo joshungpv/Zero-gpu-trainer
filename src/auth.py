@@ -290,8 +290,18 @@ def setup_drive_colab(echo=print) -> bool:
 KEYRING_KAGGLE_USER = "kaggle_json"
 
 
-def setup_kaggle(kaggle_json: str, echo=print) -> bool:
-    """Store the Kaggle API token (kaggle.json) in the keyring or ~/.zgpu/kaggle.json (0600)."""
+def _kaggle_slot(profile: str | None) -> tuple[str, Path]:
+    """Keyring user name and fallback file for the default account or a named profile."""
+    if not profile:
+        return KEYRING_KAGGLE_USER, zgpu_home() / "kaggle.json"
+    from .profiles import profile_dir
+
+    return f"{KEYRING_KAGGLE_USER}@{profile}", profile_dir(profile, create=True) / "kaggle.json"
+
+
+def setup_kaggle(kaggle_json: str, echo=print, profile: str | None = None) -> bool:
+    """Store the Kaggle API token (kaggle.json) in the keyring or ~/.zgpu/kaggle.json (0600).
+    With a profile: keyring user kaggle_json@<profile>, else ~/.zgpu/profiles/<profile>/kaggle.json."""
     src = Path(kaggle_json).expanduser()
     try:
         raw = src.read_text(encoding="utf-8").strip()
@@ -307,34 +317,51 @@ def setup_kaggle(kaggle_json: str, echo=print) -> bool:
     if data["username"] is None:
         echo("Saved a KGAT_ API token. For `--target kaggle`, also set kaggle.username in config/experiment.yaml.")
     text = json.dumps({"username": data["username"], "key": data["key"]})
+    user, fallback = _kaggle_slot(profile)
+    if profile and data["username"]:
+        from .profiles import kaggle_account_in_use
+
+        other = kaggle_account_in_use(str(data["username"]), exclude=profile)
+        if other:
+            echo(f"This Kaggle account ({data['username']}) is already saved as {other}. One profile per "
+                 "account: zgpu does not keep the same account twice.")
+            return False
     where = "file"
     kr = _keyring()
     if kr is not None:
         try:
-            kr.set_password(KEYRING_SERVICE, KEYRING_KAGGLE_USER, text)
+            kr.set_password(KEYRING_SERVICE, user, text)
             where = "keyring"
         except Exception:
             pass
     if where == "file":
-        _write_private(zgpu_home() / "kaggle.json", text)
-    state = load_state()
-    state["kaggle"] = {"verified_at": _now(), "token_store": where}
-    save_state(state)
-    echo(f"Kaggle token saved ({'OS keyring' if where == 'keyring' else '~/.zgpu/kaggle.json, 0600'}). "
-         "You can delete the downloaded kaggle.json.")
+        _write_private(fallback, text)
+    if profile:
+        from .profiles import update_profile
+
+        update_profile(profile, kaggle={"verified_at": _now(), "token_store": where,
+                                        "username": data["username"]})
+        shown = f"~/.zgpu/profiles/{profile}/kaggle.json, 0600"
+    else:
+        state = load_state()
+        state["kaggle"] = {"verified_at": _now(), "token_store": where}
+        save_state(state)
+        shown = "~/.zgpu/kaggle.json, 0600"
+    echo(f"Kaggle token saved{' for profile ' + profile if profile else ''} "
+         f"({'OS keyring' if where == 'keyring' else shown}). You can delete the downloaded kaggle.json.")
     return True
 
 
-def load_kaggle_token() -> str | None:
+def load_kaggle_token(profile: str | None = None) -> str | None:
+    user, f = _kaggle_slot(profile)
     kr = _keyring()
     if kr is not None:
         try:
-            value = kr.get_password(KEYRING_SERVICE, KEYRING_KAGGLE_USER)
+            value = kr.get_password(KEYRING_SERVICE, user)
             if value:
                 return value
         except Exception:
             pass
-    f = zgpu_home() / "kaggle.json"
     return f.read_text(encoding="utf-8") if f.exists() else None
 
 

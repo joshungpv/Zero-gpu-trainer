@@ -11,6 +11,7 @@ on a remote GPU, wherever it is:
 | `colab` (default) | a Google Colab runtime | `MyDrive/zgpu/<project>/code` | `MyDrive/zgpu/<project>/runs/<job>/` |
 | `gpu0`, `gpu1`, ... | a Host from the user's `~/.ssh/config` (or `targets:` in config) | `~/zgpu/projects/<project>/code` on that machine | `~/zgpu/projects/<project>/runs/<job>/` there; `zgpu sync` copies them to `./runs/<project>/` |
 | `kaggle` | Kaggle's free GPU, **one batch run per `exec`** (see below) | sent with every `exec` | `/kaggle/working` during the run; downloaded to `./runs/<project>/<job>/` when it ends |
+| `colab@NAME`, `kaggle@NAME` | the same, with the account the user saved as profile NAME (`zgpu accounts`) | as above | as above |
 
 `<project>` is the folder name (or `project.name` in `config/experiment.yaml`). The default
 target comes from `bridge.target` in config or `$ZGPU_TARGET`. Only pass `-t` when the user
@@ -33,7 +34,8 @@ zgpu down [-t TARGET]                 # ALWAYS when you are done
   respected, files over 50 MB skipped, `.env`, keys and tokens never sent. `--delete` mirrors
   deletions too.
 - Jobs get these environment variables: `ZGPU_RUN_DIR` (write ALL outputs here),
-  `ZGPU_JOB_ID`, `ZGPU_CODE_DIR`, `ZGPU_PROJECT_DIR`, `ZGPU_DATA_DIR` (`<project>/data`).
+  `ZGPU_JOB_ID`, `ZGPU_CODE_DIR`, `ZGPU_PROJECT_DIR`, `ZGPU_DATA_DIR` (`<project>/data`),
+  `ZGPU_SCRATCH_DIR` (fast local disk on the machine, not kept: e.g. a working SQLite file).
 
 ### `-t kaggle` works differently
 Kaggle keeps no runtime between commands. Each `zgpu exec -t kaggle "..."` starts a fresh machine
@@ -51,6 +53,40 @@ that unpacks your code, runs that one command top to bottom and stops. So:
   a run you are unsure about; it stops by itself at its time limit or the user cancels it on its page.
 - Use Kaggle only when the user asks for it (for example when Colab refuses a GPU). GPU time comes out
   of the user's weekly Kaggle quota (about 30 h).
+
+## Several targets at once: `zgpu fan`
+Only when the user asks to spread work over several machines or accounts. One command, one job
+per target, each job told which part is its own:
+```bash
+zgpu fan up -t colab,kaggle,gpu0 [--gpu T4] [--max-hours 3]   # colab@work / kaggle@team = account profiles
+zgpu fan push
+zgpu fan exec --detach --trials 60 "python tune.py"            # 60 trials split over the targets
+zgpu fan status --json      # every target + every shard; exit 0 = at least one target up, 3 = none
+zgpu fan logs -f            # all shards, each line prefixed with its target; exit 0 = all shards 0
+zgpu fan gather [RUN] --concat predictions.csv                 # outputs -> ./runs/<project>/fan/<run>/
+zgpu fan retry RUN --shard 2 -t gpu0                           # start one shard again, maybe elsewhere
+zgpu fan down               # ALWAYS when you are done
+```
+Every job gets, on top of the usual variables: `ZGPU_SHARD_INDEX` (0..N-1), `ZGPU_SHARD_COUNT` (N),
+`ZGPU_WORKER` (its target), `ZGPU_FLEET_RUN` (shared run id), `ZGPU_TRIALS` (its share of `--trials`)
+and `ZGPU_SCRATCH_DIR` (fast local disk on that machine, not kept). `--env KEY=VALUE` adds your own.
+- **Tuning:** each job runs its own Optuna study, same study name and direction, in a SQLite file
+  under `$ZGPU_SCRATCH_DIR`, copied to `$ZGPU_RUN_DIR` after every trial. Use
+  `n_trials=int(os.environ["ZGPU_TRIALS"])` and a sampler seed that includes `ZGPU_SHARD_INDEX`.
+  **Never point several jobs at one SQLite file or one Drive path**: SQLite locking does not work
+  across machines or on Drive. `zgpu fan gather` merges every study into one local
+  `merged/optuna.db` (trials tagged with `zgpu_worker`) and reports the best trial.
+- **Inference / batch work:** take your part with contiguous blocks, so joined files keep their order:
+  `start, end = n * i // k, n * (i + 1) // k` (i = `ZGPU_SHARD_INDEX`, k = `ZGPU_SHARD_COUNT`). Every
+  shard writes the SAME file name (`$ZGPU_RUN_DIR/predictions.csv`), with an id column;
+  `gather --concat predictions.csv` joins csv/tsv (one header), jsonl/ndjson/txt and parquet in shard order.
+- Every target needs the data where it reads it (Drive for colab, Kaggle Datasets for kaggle, the
+  machine's disk for ssh). A Kaggle job starts fresh each time, as above.
+- `gather` copies from live targets: run it before `fan down` (Kaggle runs only after they end).
+  It exits 1 and says which shard is missing or failed; fix it with `fan retry`, not by hand.
+- Profiles are the user's business: never create accounts, never add a profile, and never suggest
+  using extra accounts to get more free GPU (Kaggle allows one account per person; Colab's terms
+  forbid getting around its limits). zgpu refuses the same target or the same Kaggle account twice.
 
 ## Rules
 1. **Train remotely, never here.** Locally: edit code and run quick CPU checks on a small sample.
@@ -73,7 +109,8 @@ that unpacks your code, runs that one command top to bottom and stops. So:
 8. **Honest evaluation.** Keep a held-out test split that you never tune on, and say which split a
    reported score comes from. For important results the user can re-score with the locked `zgpu eval`.
 9. **Do not change `bridge:`, `targets:`, `kaggle:`, `compute:` or `ssh:` in config.** Where a job runs and what it
-   costs is the user's choice.
+   costs is the user's choice. The same goes for `--profile` / `colab@NAME`: use only the targets and
+   profiles the user names.
 
 ## Optional: the prompt-driven pipeline (`zgpu run --prompt ...`)
 When the user asks for `zgpu run`, zgpu itself profiles the data, plans with an agent, tunes and

@@ -95,8 +95,11 @@ for d, dirs, files in os.walk(inp):
         say("[zgpu] input: %s/ (%d files)\n" % (d, len(files)))
         shown += 1
 cwd = os.path.join(code_dir, JOB.get("cwd") or "")
-env = dict(os.environ, ZGPU_JOB_ID=JOB["job"], ZGPU_RUN_DIR=work, ZGPU_PROJECT_DIR=work, ZGPU_CODE_DIR=code_dir,
-           ZGPU_DATA_DIR=inp, PYTHONUNBUFFERED="1")
+scratch = os.path.join(tempfile.gettempdir(), "zgpu_scratch", JOB["job"])  # fast local disk, not saved
+os.makedirs(scratch, exist_ok=True)
+env = dict(os.environ, **JOB.get("env", {}))
+env.update(ZGPU_JOB_ID=JOB["job"], ZGPU_RUN_DIR=work, ZGPU_PROJECT_DIR=work, ZGPU_CODE_DIR=code_dir,
+           ZGPU_DATA_DIR=inp, ZGPU_SCRATCH_DIR=scratch, PYTHONUNBUFFERED="1")
 rc = 2
 if not os.path.isdir(cwd):
     say("zgpu: folder %s not found in the pushed code\n" % JOB.get("cwd"))
@@ -191,8 +194,8 @@ def parse_log(text: str) -> str:
 class KaggleCli:
     """Thin wrapper around the official `kaggle` command. Your token goes in through the environment only."""
 
-    def __init__(self, cfg: dict):
-        self.cfg = cfg
+    def __init__(self, cfg: dict, profile: str | None = None):
+        self.cfg, self.profile = cfg, profile
         self._user: str | None = None
 
     def base(self) -> list[str]:
@@ -212,7 +215,7 @@ class KaggleCli:
     def token(self) -> dict | None:
         from .auth import load_kaggle_token
 
-        raw = load_kaggle_token()
+        raw = load_kaggle_token(self.profile)
         if not raw:
             return None
         try:
@@ -223,6 +226,12 @@ class KaggleCli:
 
     def env(self) -> dict:
         env = dict(os.environ)
+        if self.profile:  # only this profile's token, never the default account's from the environment
+            for k in ("KAGGLE_API_TOKEN", "KAGGLE_USERNAME", "KAGGLE_KEY"):
+                env.pop(k, None)
+            from .profiles import profile_dir
+
+            env["KAGGLE_CONFIG_DIR"] = str(profile_dir(self.profile, create=True))
         tok = self.token()
         if tok and tok.get("key"):
             key = str(tok["key"])
@@ -264,6 +273,13 @@ class KaggleCli:
         if self._user:
             return self._user
         tok = self.token() or {}
+        if self.profile:  # a profile's account comes only from that profile's token
+            user = tok.get("username")
+            if not user:
+                raise ColabError(f"Profile '{self.profile}' has no Kaggle token with a username. Save one with "
+                                 f"`zgpu auth --profile {self.profile} --kaggle-json ~/Downloads/kaggle.json`.")
+            self._user = str(user)
+            return self._user
         user = ((self.cfg.get("kaggle") or {}).get("username") or tok.get("username")
                 or os.environ.get("KAGGLE_USERNAME"))
         if not user:
@@ -287,12 +303,12 @@ class KaggleCli:
 # ------------------------------------------------------------------ target + bridge
 class KaggleTarget:
     kind = "kaggle"
-    name = "kaggle"
     stops_machine = True  # every run ends by itself
 
-    def __init__(self, cfg: dict):
-        self.cfg = cfg
-        self.session = "kaggle"
+    def __init__(self, cfg: dict, profile: str | None = None):
+        self.cfg, self.profile = cfg, profile
+        self.name = f"kaggle@{profile}" if profile else "kaggle"
+        self.session = f"kaggle-{profile}" if profile else "kaggle"
         self.spec = dict(cfg.get("kaggle") or {})
 
 
@@ -300,14 +316,14 @@ class KaggleBridge:
     """Same methods as bridge.Bridge, for a target where each exec is one batch run."""
 
     def __init__(self, cfg: dict, workspace: Path, project: str | None = None,
-                 echo: Callable[[str], None] = print, cli: KaggleCli | None = None):
+                 echo: Callable[[str], None] = print, cli: KaggleCli | None = None, profile: str | None = None):
         self.cfg, self.workspace, self.echo = cfg, workspace, echo
-        self.t = KaggleTarget(cfg)
+        self.t = KaggleTarget(cfg, profile)
         self.kcfg = {**DEFAULTS_KAGGLE, **(cfg.get("kaggle") or {})}
         self.session = self.t.session
         self.st = load_session(self.session)
         self.project = project_name(cfg, workspace, project)
-        self.cli = cli or KaggleCli(cfg)
+        self.cli = cli or KaggleCli(cfg, profile)
 
     # ---------------------------------------------------------- helpers
     @property
@@ -426,7 +442,8 @@ class KaggleBridge:
         return {k: list(dict.fromkeys(v)) for k, v in out.items()}
 
     def exec(self, command: str, detach: bool = False, cwd: str | None = None, name: str | None = None,
-             on_line: Callable[[str], None] | None = None, data: list[str] | None = None) -> dict:
+             on_line: Callable[[str], None] | None = None, data: list[str] | None = None,
+             env: dict | None = None) -> dict:
         self.require_up()
         job = f"{_now().strftime('%Y%m%d-%H%M%S')}-{slug(name)[:30] if name else uuid.uuid4().hex[:4]}"
         bundle, skipped, n = self.bundle()
@@ -436,7 +453,8 @@ class KaggleBridge:
         limit = int(hours * 3600)
         gpu = self.st.get("gpu")
         spec = {"job": job, "command": command, "cwd": (cwd or "").strip("/"), "project": self.project,
-                "started_at": _iso(_now()), "gpu": gpu, "limit_seconds": max(60, limit - 180)}
+                "started_at": _iso(_now()), "gpu": gpu, "limit_seconds": max(60, limit - 180),
+                "env": {str(k): str(v) for k, v in (env or {}).items() if re.match(r"^[A-Z_][A-Z0-9_]*$", str(k))}}
         ref = self.kernel()
         meta = {"id": ref, "title": self.slug, "code_file": "zgpu_job.py", "language": "python",
                 "kernel_type": "script", "is_private": bool(self.kcfg.get("private", True)),
@@ -643,7 +661,8 @@ class KaggleBridge:
         for j in jobs:
             j.setdefault("state", "unknown")
         return {
-            "target": {"name": "kaggle", "kind": "kaggle", "stops_machine": True},
+            "target": {"name": self.t.name, "kind": "kaggle", "stops_machine": True,
+                       **({"profile": self.t.profile} if self.t.profile else {})},
             "runtime": {"session": self.session, "state": "up" if up else "down", "gpu": self.st.get("gpu"),
                         "gpu_usage": None, "started_at": self.st.get("started_at"), "deadline": None,
                         "minutes_left": None, "max_hours_per_run": self.st.get("max_hours") if up else None,
@@ -655,8 +674,18 @@ class KaggleBridge:
             "jobs": jobs,
         }
 
-    def sync_job(self, j: dict, base: Path | None = None) -> Path:
-        dest = (base or self.local_runs()) / j["id"]
+    def fetch_job(self, job: str, dest: Path) -> Path:
+        """Download one finished run's outputs into dest/ (used by `zgpu fan gather`)."""
+        j = self._job(job)
+        if j.get("state") not in {"done", "failed"}:
+            self._refresh(probe=True)
+            j = self._job(job)
+        if j.get("state") not in {"done", "failed"}:
+            raise ColabError(f"Kaggle run {job} is still {j.get('state', 'unknown')}: outputs come when it ends")
+        return self.sync_job(j, dest=dest)
+
+    def sync_job(self, j: dict, base: Path | None = None, dest: Path | None = None) -> Path:
+        dest = dest or (base or self.local_runs()) / j["id"]
         dest.mkdir(parents=True, exist_ok=True)
         rc, out = self.cli.run(["kernels", "output", self._ref(j), "-p", str(dest), "-o", "-q"], timeout=None)
         if rc != 0:
